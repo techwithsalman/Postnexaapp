@@ -103,7 +103,7 @@ export async function GET(req: NextRequest) {
         data: {
           workspaceId: workspace.id,
           userId: user.id,
-          title: 'Welcome to Social Media OS!',
+          title: 'Welcome to PostNexa!',
           message: 'Get started by connecting your social accounts.',
           type: 'SUCCESS',
           link: '/accounts',
