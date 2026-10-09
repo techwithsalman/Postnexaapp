@@ -12,7 +12,7 @@
     "db:seed": "node -r esbuild-register src/lib/seed.ts",
     "postinstall": "prisma generate",
     "electron:dev": "cross-env NODE_ENV=development electron .",
-    "electron:build": "npm run build && electron-builder --config electron-builder.js"
+    "electron:build": "cross-env ELECTRON_BUILD=true npm run build && electron-builder --config electron-builder.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1134.0",
@@ -32,6 +32,7 @@
   },
   "devDependencies": {
     "@netlify/functions": "^6.0.0",
+    "@netlify/plugin-nextjs": "^5.16.2",
     "@types/bcryptjs": "^2.4.6",
     "@types/jsonwebtoken": "^9.0.7",
     "@types/node": "^20.17.6",
