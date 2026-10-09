@@ -6,7 +6,7 @@ export async function GET(req: NextRequest) {
   const clientId = process.env.GOOGLE_CLIENT_ID;
   
   const appUrl = process.env.NODE_ENV === "production"
-    ? (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "https://app.techwithsalman.online")
+    ? (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "https://postnexaapp.netlify.app")
     : "http://localhost:3000";
     
   const redirectUri = `${appUrl}/api/auth/google/callback`;

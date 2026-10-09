@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
 const AUTH_COOKIE_NAME = 'smos_session_token';
-const AUTH_SECRET = process.env.AUTH_SECRET || 'social-media-os-dev-super-secure-session-secret-key-32chars';
+const AUTH_SECRET = process.env.AUTH_SECRET || process.env.JWT_SECRET || 'social-media-os-dev-super-secure-session-secret-key-32chars';
 
 const PROTECTED_ROUTES = [
   '/dashboard',

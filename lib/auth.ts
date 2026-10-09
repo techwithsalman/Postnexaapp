@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { cookies } from 'next/headers';
 import prisma from './prisma';
 
-const AUTH_SECRET = process.env.AUTH_SECRET || 'social-media-os-dev-super-secure-session-secret-key-32chars';
+const AUTH_SECRET = process.env.AUTH_SECRET || process.env.JWT_SECRET || 'social-media-os-dev-super-secure-session-secret-key-32chars';
 export const AUTH_COOKIE_NAME = 'smos_session_token';
 
 export interface SessionPayload {

@@ -625,3 +625,70 @@ ALTER TABLE "FacebookAutoDmExecution" ADD CONSTRAINT "FacebookAutoDmExecution_wo
 -- AddForeignKey
 ALTER TABLE "FacebookAutoDmExecution" ADD CONSTRAINT "FacebookAutoDmExecution_socialAccountId_fkey" FOREIGN KEY ("socialAccountId") REFERENCES "SocialAccount"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
+-- =========================================================================
+-- SEED INITIAL SUBSCRIPTION PLANS (Idempotent)
+-- =========================================================================
+INSERT INTO "Plan" (
+    "id", "code", "name", "description",
+    "monthlyPrice", "yearlyPrice", "currency",
+    "maxSocialAccounts", "monthlyPostLimit", "maxTeamMembers", "storageLimitMB",
+    "bulkUploadEnabled", "analyticsEnabled", "advancedAnalyticsEnabled",
+    "schedulingEnabled", "customCaptionsEnabled", "prioritySupportEnabled",
+    "active", "sortOrder", "createdAt", "updatedAt"
+)
+VALUES
+  (
+    'plan_free', 'FREE', 'Free',
+    'Essential publishing for individual creators getting started.',
+    0, 0, 'USD',
+    8, 100, 1, 500,
+    false, true, false,
+    true, true, false,
+    true, 10, NOW(), NOW()
+  ),
+  (
+    'plan_starter', 'STARTER', 'Starter',
+    'Creator and small team workflows with richer scheduling capacity.',
+    2400, 22800, 'USD',
+    15, 500, 2, 2048,
+    true, true, false,
+    true, true, false,
+    true, 20, NOW(), NOW()
+  ),
+  (
+    'plan_pro', 'PRO', 'Pro',
+    'High-volume publishing, team controls, and advanced analytics.',
+    5900, 58800, 'USD',
+    30, 1500, 5, 10240,
+    true, true, true,
+    true, true, true,
+    true, 30, NOW(), NOW()
+  ),
+  (
+    'plan_agency', 'AGENCY', 'Agency',
+    'Agency-scale client operations with expanded limits and support.',
+    14900, 154800, 'USD',
+    100, 5000, 20, 51200,
+    true, true, true,
+    true, true, true,
+    true, 40, NOW(), NOW()
+  )
+ON CONFLICT ("code") DO NOTHING;
+
+-- =========================================================================
+-- PRISMA MIGRATION BASELINE TRACKING (Optional / Future-Proofing)
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS "_prisma_migrations" (
+    "id"                    VARCHAR(36) PRIMARY KEY NOT NULL,
+    "checksum"              VARCHAR(64) NOT NULL,
+    "finished_at"           TIMESTAMPTZ,
+    "migration_name"        VARCHAR(255) NOT NULL,
+    "logs"                  TEXT,
+    "rolled_back_at"        TIMESTAMPTZ,
+    "started_at"            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "applied_steps_count"   INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT INTO "_prisma_migrations" ("id", "checksum", "finished_at", "migration_name", "logs", "applied_steps_count")
+VALUES ('init-neon-baseline', 'initial_baseline_neon_postgresql', now(), '20261010000000_init_neon_postgresql', 'Initial schema baseline established directly via Neon SQL Editor', 1)
+ON CONFLICT ("id") DO NOTHING;
