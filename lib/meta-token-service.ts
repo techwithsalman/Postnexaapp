@@ -1,8 +1,9 @@
 import prisma from './prisma';
+import { getBaseUrl } from './url';
 
 export const META_CALLBACK_PATH = '/api/oauth/meta/callback';
 export const META_LOCAL_REDIRECT_URI = `http://localhost:3000${META_CALLBACK_PATH}`;
-export const META_PRODUCTION_REDIRECT_URI = `https://app.techwithsalman.online${META_CALLBACK_PATH}`;
+export const META_PRODUCTION_REDIRECT_URI = `https://postnexaapp.netlify.app${META_CALLBACK_PATH}`;
 
 const DEFAULT_META_GRAPH_API_VERSION = 'v23.0';
 const META_TOKEN_EXPIRY_SKEW_MS = 5 * 60 * 1000;
@@ -41,9 +42,7 @@ export function buildMetaGraphUrl(path: string) {
 }
 
 export function getConfiguredMetaRedirectUri() {
-  const appUrl = process.env.NODE_ENV === "production"
-    ? (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "https://app.techwithsalman.online")
-    : "http://localhost:3000";
+  const appUrl = getBaseUrl();
   return `${appUrl}${META_CALLBACK_PATH}`;
 }
 

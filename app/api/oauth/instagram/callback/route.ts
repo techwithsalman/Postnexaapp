@@ -1,21 +1,15 @@
 import { createOAuthCallbackResponse } from '@/lib/oauth-callback';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
+
+export const dynamic = 'force-dynamic';
 import {
   consumeInstagramOAuthState,
   exchangeInstagramCode,
   saveInstagramAccount,
   InstagramOAuthError,
 } from '@/lib/instagram-oauth';
-
-function getBaseUrl(req: NextRequest) {
-  let host = req.headers.get('x-forwarded-host') || req.headers.get('host');
-  if (!host || host.includes('.netlify.app')) {
-    host = 'app.techwithsalman.online';
-  }
-  const protocol = host.includes('localhost') ? 'http' : 'https';
-  return `${protocol}://${host}`;
-}
+import { getBaseUrl } from '@/lib/url';
 
 function redirectToAccounts(req: NextRequest, code: string) {
   return createOAuthCallbackResponse('INSTAGRAM', false, code, getBaseUrl(req));

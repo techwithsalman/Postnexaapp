@@ -220,11 +220,7 @@ export default function ConnectedAccountsPage() {
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      const expectedOrigin = process.env.NODE_ENV === 'production' 
-        ? 'https://app.techwithsalman.online' 
-        : window.location.origin;
-      
-      if (event.origin !== expectedOrigin) return;
+      if (event.origin !== window.location.origin) return;
 
       if (event.data?.type === 'SOCIAL_ACCOUNT_CONNECTED') {
         fetchAccounts();

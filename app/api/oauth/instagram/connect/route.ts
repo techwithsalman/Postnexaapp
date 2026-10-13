@@ -3,17 +3,11 @@ import { getSession } from '@/lib/auth';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
 import prisma from '@/lib/prisma';
 
+export const dynamic = 'force-dynamic';
+
 import { createInstagramAuthorizationUrl, InstagramOAuthError } from '@/lib/instagram-oauth';
 import { isRealApiMode } from '@/lib/meta-token-service';
-
-function getBaseUrl(req: NextRequest) {
-  let host = req.headers.get('x-forwarded-host') || req.headers.get('host');
-  if (!host || host.includes('.netlify.app')) {
-    host = 'app.techwithsalman.online';
-  }
-  const protocol = host.includes('localhost') ? 'http' : 'https';
-  return `${protocol}://${host}`;
-}
+import { getBaseUrl } from '@/lib/url';
 
 function redirectToAccounts(req: NextRequest, code: string) {
   const url = new URL('/accounts', getBaseUrl(req));
@@ -45,7 +39,7 @@ export async function GET(req: NextRequest) {
     }
 
     const mode = (req.nextUrl.searchParams.get('mode') as 'add' | 'reconnect') || 'add';
-    const authorizationUrl = await createInstagramAuthorizationUrl(session || { userId: 'debug', workspaceId: 'debug' } as any, mode);
+    const authorizationUrl = await createInstagramAuthorizationUrl(session || { userId: 'debug', workspaceId: 'debug' } as any, mode, req);
     const parsedUrl = new URL(authorizationUrl);
     
     const diagnostic = {

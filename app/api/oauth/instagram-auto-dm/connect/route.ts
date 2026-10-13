@@ -4,6 +4,8 @@ import { getSession } from '@/lib/auth';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
 import prisma from '@/lib/prisma';
 
+export const dynamic = 'force-dynamic';
+
 import crypto from 'crypto';
 
 function randomToken(bytes = 32) {
@@ -30,7 +32,7 @@ export async function GET(req: NextRequest) {
     });
     if (!account) return NextResponse.redirect(new URL('/instagram-auto-dm?error=invalid_account', getBaseUrl(req)));
 
-    const redirectUri = process.env.AUTO_DM_INSTAGRAM_REDIRECT_URI || ((process.env.NODE_ENV === 'production' ? 'https://app.techwithsalman.online' : req.nextUrl.origin) + '/api/oauth/instagram-auto-dm/callback');
+    const redirectUri = process.env.AUTO_DM_INSTAGRAM_REDIRECT_URI || `${getBaseUrl(req)}/api/oauth/instagram-auto-dm/callback`;
 
     const rawState = randomToken();
     const statePayload = rawState + '_' + accountId;

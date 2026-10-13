@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { encryptToken } from '@/lib/crypto';
 import { getSession } from '@/lib/auth';
+
+export const dynamic = 'force-dynamic';
 import crypto from 'crypto';
 
 function hashToken(token: string) {
@@ -40,7 +42,7 @@ export async function GET(req: NextRequest) {
 
     const appId = process.env.AUTO_DM_INSTAGRAM_APP_ID;
     const appSecret = process.env.AUTO_DM_INSTAGRAM_APP_SECRET;
-    const redirectUri = process.env.AUTO_DM_INSTAGRAM_REDIRECT_URI || ((process.env.NODE_ENV === 'production' ? 'https://app.techwithsalman.online' : req.nextUrl.origin) + '/api/oauth/instagram-auto-dm/callback');
+    const redirectUri = process.env.AUTO_DM_INSTAGRAM_REDIRECT_URI || `${getBaseUrl(req)}/api/oauth/instagram-auto-dm/callback`;
 
     // Exchange short token
     const body = new URLSearchParams({

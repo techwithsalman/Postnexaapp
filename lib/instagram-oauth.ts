@@ -3,6 +3,7 @@ import { randomBytes, createHash } from 'crypto';
 import { SessionPayload } from './auth';
 import { getWorkspaceEntitlements } from './billing';
 import { encryptToken } from './crypto';
+import { getBaseUrl } from './url';
 
 export class InstagramOAuthError extends Error {
   constructor(message: string, public code: string, public status = 400) {
@@ -19,14 +20,11 @@ export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-export function getInstagramConfig(requireSecret: boolean) {
-  const appId = process.env.INSTAGRAM_APP_ID?.trim();
-  const appSecret = process.env.INSTAGRAM_APP_SECRET?.trim();
+export function getInstagramConfig(requireSecret: boolean, req?: any) {
+  const appId = process.env.INSTAGRAM_APP_ID?.trim() || process.env.META_APP_ID?.trim();
+  const appSecret = process.env.INSTAGRAM_APP_SECRET?.trim() || process.env.META_APP_SECRET?.trim();
   
-  const appUrl = process.env.NODE_ENV === "production"
-    ? (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "https://app.techwithsalman.online")
-    : "http://localhost:3000";
-    
+  const appUrl = getBaseUrl(req);
   const redirectUri = process.env.INSTAGRAM_REDIRECT_URI?.trim() || `${appUrl}/api/oauth/instagram/callback`;
 
   if (!appId || (requireSecret && !appSecret)) {
@@ -42,8 +40,8 @@ export function getInstagramConfig(requireSecret: boolean) {
 
 const INSTAGRAM_STATE_TTL_MS = 10 * 60 * 1000;
 
-export async function createInstagramAuthorizationUrl(session: SessionPayload, mode: 'add' | 'reconnect' = 'add') {
-  const config = getInstagramConfig(false);
+export async function createInstagramAuthorizationUrl(session: SessionPayload, mode: 'add' | 'reconnect' = 'add', req?: any) {
+  const config = getInstagramConfig(false, req);
   const state = `${mode}:${randomToken()}`;
   const stateHash = hashToken(state);
 
@@ -64,7 +62,8 @@ export async function createInstagramAuthorizationUrl(session: SessionPayload, m
   authUrl.searchParams.set('client_id', config.appId!);
   authUrl.searchParams.set('redirect_uri', config.redirectUri);
   authUrl.searchParams.set('response_type', 'code');
-  authUrl.searchParams.set('scope', 'instagram_business_basic,instagram_business_content_publish,instagram_business_manage_comments,instagram_business_manage_messages');
+  const defaultScopes = 'instagram_business_basic,instagram_business_content_publish';
+  authUrl.searchParams.set('scope', process.env.INSTAGRAM_SCOPES?.trim() || defaultScopes);
   authUrl.searchParams.set('state', state);
 
   return authUrl.toString();

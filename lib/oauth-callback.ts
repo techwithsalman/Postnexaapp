@@ -1,18 +1,24 @@
 import { NextResponse } from 'next/server';
+import { getBaseUrl } from './url';
 
 export function createOAuthCallbackResponse(
   platform: string,
   success: boolean,
   errorToken?: string,
-  baseUrl: string = 'https://app.techwithsalman.online'
+  baseUrl?: string
 ) {
-  const targetOrigin = process.env.NODE_ENV === 'production' 
-    ? 'https://app.techwithsalman.online' 
-    : baseUrl;
+  const effectiveBaseUrl = (baseUrl && !baseUrl.includes('app.techwithsalman.online')) 
+    ? baseUrl 
+    : getBaseUrl();
+  
+  let targetOrigin = '*';
+  try {
+    targetOrigin = new URL(effectiveBaseUrl).origin;
+  } catch {}
 
   const fallbackUrl = success
-    ? `${baseUrl}/accounts?connected=${platform.toLowerCase()}`
-    : `${baseUrl}/accounts?meta_error=${errorToken || 'oauth_failed'}`;
+    ? `${effectiveBaseUrl}/accounts?connected=${platform.toLowerCase()}`
+    : `${effectiveBaseUrl}/accounts?meta_error=${errorToken || 'oauth_failed'}`;
 
   const html = `
     <!DOCTYPE html>
