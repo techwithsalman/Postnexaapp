@@ -1,6 +1,6 @@
 import assert from 'assert';
-import { isR2Configured, uploadMediaAsset, resolveMediaAccessUrl, deleteR2Object } from '../src/lib/storage/r2';
-import { getStorageProvider } from '../src/lib/storage';
+import { isR2Configured, uploadMediaAsset, resolveMediaAccessUrl, deleteR2Object } from '../lib/storage/r2';
+import { getStorageProvider } from '../lib/storage';
 
 async function testMp4UploadAndPreview() {
   console.log('--- STARTING MP4 UPLOAD & PREVIEW VERIFICATION TEST ---');

@@ -71,8 +71,8 @@ export async function getCurrentUser() {
       return null;
     }
 
-    const targetSuperAdmin = process.env.SUPER_ADMIN_EMAIL;
-    if (targetSuperAdmin && user.email === targetSuperAdmin && user.systemRole !== 'SUPER_ADMIN') {
+    const targetSuperAdmin = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+    if (targetSuperAdmin && user.email?.trim().toLowerCase() === targetSuperAdmin && user.systemRole !== 'SUPER_ADMIN') {
       await prisma.user.update({
         where: { id: user.id },
         data: { systemRole: 'SUPER_ADMIN' }

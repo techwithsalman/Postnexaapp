@@ -16,19 +16,65 @@ import {
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<'PROFILE' | 'WORKSPACE' | 'TIMEZONE' | 'NOTIFICATIONS' | 'SECURITY'>('PROFILE');
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
-  const [firstName, setFirstName] = useState('Alex');
-  const [lastName, setLastName] = useState('Rivera');
-  const [email, setEmail] = useState('alex@socialos.dev');
-  const [workspaceName, setWorkspaceName] = useState("Alex's Studio Workspace");
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [email, setEmail] = useState('');
+  const [workspaceName, setWorkspaceName] = useState('');
   const [timezone, setTimezone] = useState('Asia/Karachi');
   const [emailAlerts, setEmailAlerts] = useState(true);
   const [failedPostAlerts, setFailedPostAlerts] = useState(true);
 
-  const handleSave = (e: React.FormEvent) => {
+  React.useEffect(() => {
+    fetch('/api/auth/me')
+      .then((res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((data) => {
+        if (data?.user) {
+          setFirstName(data.user.firstName || '');
+          setLastName(data.user.lastName || '');
+          setEmail(data.user.email || '');
+        }
+        if (data?.activeWorkspace) {
+          setWorkspaceName(data.activeWorkspace.name || '');
+          setTimezone(data.activeWorkspace.timezone || 'Asia/Karachi');
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load user profile in settings:', err);
+      });
+  }, []);
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+    setSaving(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch('/api/auth/me', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firstName,
+          lastName,
+          workspaceName,
+          timezone,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to save settings.');
+      }
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Error saving settings.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const tabs = [
@@ -56,6 +102,12 @@ export default function SettingsPage() {
           <div className="px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-bold flex items-center gap-2">
             <CheckCircle2 className="w-5 h-5 text-emerald-600" />
             <span>Settings saved successfully!</span>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="px-4 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-bold flex items-center gap-2">
+            <span>{errorMsg}</span>
           </div>
         )}
       </div>
@@ -116,9 +168,13 @@ export default function SettingsPage() {
                   <input
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full p-3.5 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#F16A21]/20 focus:border-[#F16A21]"
+                    readOnly
+                    disabled
+                    className="w-full p-3.5 text-sm bg-slate-100 border border-slate-200 rounded-xl text-slate-500 cursor-not-allowed select-none focus:outline-none"
                   />
+                  <p className="text-xs text-slate-500 mt-1.5 font-medium">
+                    Email is associated with your PostNexa account and cannot be modified directly.
+                  </p>
                 </div>
               </div>
             )}
@@ -225,10 +281,11 @@ export default function SettingsPage() {
             <div className="pt-6 border-t border-slate-200 flex justify-end">
               <button
                 type="submit"
-                className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F16A21] hover:bg-[#D95610] text-white text-sm font-bold shadow-lg shadow-orange-500/25 transition-all active:scale-[0.98]"
+                disabled={saving}
+                className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F16A21] hover:bg-[#D95610] text-white text-sm font-bold shadow-lg shadow-orange-500/25 transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Save className="w-4 h-4" />
-                <span>Save Changes</span>
+                <span>{saving ? 'Saving...' : 'Save Changes'}</span>
               </button>
             </div>
           </form>

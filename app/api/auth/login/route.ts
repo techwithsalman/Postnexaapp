@@ -36,9 +36,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid email or password.' }, { status: 401 });
     }
 
+    const configuredSuperAdmin = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+    const shouldPromoteAdmin = Boolean(configuredSuperAdmin && user.email.toLowerCase().trim() === configuredSuperAdmin && user.systemRole !== 'SUPER_ADMIN');
+
+    const updateData: { lastActiveAt: Date; systemRole?: string } = { lastActiveAt: new Date() };
+    if (shouldPromoteAdmin) {
+      updateData.systemRole = 'SUPER_ADMIN';
+      user.systemRole = 'SUPER_ADMIN';
+    }
+
     await prisma.user.update({
       where: { id: user.id },
-      data: { lastActiveAt: new Date() },
+      data: updateData,
     });
 
     const primaryWorkspace = user.workspaces[0]?.workspace;

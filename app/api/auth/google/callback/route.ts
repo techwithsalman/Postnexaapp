@@ -58,6 +58,8 @@ export async function GET(req: NextRequest) {
     }
 
     const email = userInfo.email.toLowerCase().trim();
+    const configuredSuperAdmin = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+    const isSuperAdminEmail = Boolean(configuredSuperAdmin && email === configuredSuperAdmin);
 
     let user = await prisma.user.findUnique({
       where: { email },
@@ -76,6 +78,7 @@ export async function GET(req: NextRequest) {
           firstName: userInfo.given_name || 'Google',
           lastName: userInfo.family_name || 'User',
           avatarUrl: userInfo.picture,
+          systemRole: isSuperAdminEmail ? 'SUPER_ADMIN' : 'USER',
         },
         include: { workspaces: true }
       });
@@ -123,6 +126,12 @@ export async function GET(req: NextRequest) {
       });
 
       user.workspaces = [{ workspaceId: workspace.id, userId: user.id, role: 'OWNER', joinedAt: new Date() } as any];
+    } else if (isSuperAdminEmail && user.systemRole !== 'SUPER_ADMIN') {
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: { systemRole: 'SUPER_ADMIN' },
+        include: { workspaces: true }
+      });
     }
 
     const workspaceId = user.workspaces[0]?.workspaceId;

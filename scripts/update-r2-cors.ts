@@ -29,12 +29,12 @@ async function updateCors() {
   const corsRules = {
     CORSRules: [
       {
-        AllowedHeaders: ['Content-Type'],
+        AllowedHeaders: ['*'],
         AllowedMethods: ['GET', 'PUT', 'HEAD', 'POST', 'DELETE'],
         AllowedOrigins: [
-          'https://app.techwithsalman.online',
-          'https://social-media-os.netlify.app',
-          'http://localhost:3000'
+          'https://postnexaapp.netlify.app',
+          'http://localhost:3000',
+          'http://127.0.0.1:3000',
         ],
         ExposeHeaders: ['ETag'],
         MaxAgeSeconds: 3600,
