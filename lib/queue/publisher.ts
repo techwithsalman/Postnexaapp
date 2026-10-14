@@ -13,7 +13,7 @@ import {
 
 export interface PublishExecutionResult {
   contentPostId: string;
-  overallStatus: 'PUBLISHED' | 'INBOX_DRAFT' | 'PROCESSING' | 'PARTIALLY_FAILED' | 'FAILED';
+  overallStatus: 'PUBLISHED' | 'INBOX_DRAFT' | 'PROCESSING' | 'PARTIALLY_FAILED' | 'FAILED' | 'RETRYING';
   platformResults: Array<{
     platformPostId: string;
     platform: string;
@@ -22,6 +22,50 @@ export interface PublishExecutionResult {
     externalPostUrl?: string;
     errorMessage?: string;
   }>;
+}
+
+export function isRetryablePublishError(errorCode?: string | null, errorMessage?: string | null): boolean {
+  if (!errorCode && !errorMessage) return false;
+  const code = (errorCode || '').toUpperCase();
+  const msg = (errorMessage || '').toLowerCase();
+
+  // Fatal non-retryable errors
+  if (
+    code.includes('TOKEN_EXPIRED') ||
+    code.includes('UNAUTHORIZED') ||
+    code.includes('PERMISSION') ||
+    code.includes('INVALID_OAUTH') ||
+    code.includes('IG_MEDIA_REQUIRED') ||
+    msg.includes('expired') ||
+    msg.includes('reconnect') ||
+    msg.includes('permission') ||
+    msg.includes('not authorized') ||
+    msg.includes('does not have permission')
+  ) {
+    return false;
+  }
+
+  // Explicit transient retryable errors
+  if (
+    code.includes('RATE_LIMIT') ||
+    code.includes('TIMEOUT') ||
+    code.includes('SERVER_ERROR') ||
+    code.includes('NETWORK') ||
+    msg.includes('rate limit') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('fetch failed') ||
+    msg.includes('temporarily') ||
+    msg.includes('please try again') ||
+    msg.includes('an unexpected error') ||
+    msg.includes('reduce the amount of data')
+  ) {
+    return true;
+  }
+
+  return true;
 }
 
 export class PublishingEngine {
@@ -262,16 +306,50 @@ export class PublishingEngine {
     let inboxDraftCount = 0;
     let processingCount = 0;
     let failCount = 0;
+    let retryingCount = 0;
 
     for (const pPost of post.platformPosts) {
-      // Create a PublishingJob record
-      const job = await prisma.publishingJob.create({
-        data: {
+      // 1. Idempotency Guard: if this platform post is ALREADY published, do not re-publish!
+      if (pPost.status === 'PUBLISHED' && pPost.externalPostId) {
+        console.log(`[PublishingEngine] PlatformPost ${pPost.id} (${pPost.platform}) is ALREADY PUBLISHED (${pPost.externalPostId}). Skipping duplicate post.`);
+        successCount++;
+        platformResults.push({
           platformPostId: pPost.id,
-          status: 'PROCESSING',
-          startedAt: new Date(),
-        },
+          platform: pPost.platform,
+          status: 'PUBLISHED',
+          externalPostUrl: pPost.externalPostUrl || undefined,
+        });
+        continue;
+      }
+
+      // 2. Find existing PublishingJob or create a new record
+      const existingJob = await prisma.publishingJob.findFirst({
+        where: { platformPostId: pPost.id },
+        orderBy: { createdAt: 'desc' },
       });
+
+      const currentAttempts = existingJob ? existingJob.attempts + 1 : 1;
+      const maxAttempts = existingJob?.maxAttempts || 3;
+
+      const job = existingJob
+        ? await prisma.publishingJob.update({
+            where: { id: existingJob.id },
+            data: {
+              status: 'PROCESSING',
+              attempts: currentAttempts,
+              startedAt: new Date(),
+              errorMessage: null,
+            },
+          })
+        : await prisma.publishingJob.create({
+            data: {
+              platformPostId: pPost.id,
+              status: 'PROCESSING',
+              attempts: 1,
+              maxAttempts: 3,
+              startedAt: new Date(),
+            },
+          });
 
       // Update PlatformPost status to PROCESSING
       await prisma.platformPost.update({
@@ -417,6 +495,7 @@ export class PublishingEngine {
             data: {
               status: postStatus === 'PUBLISHED' || postStatus === 'INBOX_DRAFT' ? 'PUBLISHED' : 'PROCESSING',
               completedAt: new Date(),
+              errorMessage: null,
             },
           });
 
@@ -441,40 +520,140 @@ export class PublishingEngine {
             externalPostUrl: result.externalPostUrl,
           });
         } else {
-          failCount++;
           const errMsg = result.errorMessage || 'Publishing failed on platform API';
           if (isMetaPlatform(pPost.platform) && isLikelyMetaTokenError(result.errorCode, errMsg)) {
             await markMetaAccountNeedsReconnection(pPost.socialAccount.id);
           }
 
-          await prisma.platformPost.update({
-            where: { id: pPost.id },
-            data: {
+          const isRetryable = isRetryablePublishError(result.errorCode, errMsg);
+          const canRetry = isRetryable && currentAttempts < maxAttempts;
+
+          if (canRetry) {
+            retryingCount++;
+            const backoffMinutes = Math.pow(2, currentAttempts);
+            const nextScheduledAt = new Date(Date.now() + backoffMinutes * 60 * 1000);
+
+            console.warn(`[PublishingEngine] PlatformPost ${pPost.id} (${pPost.platform}) retryable error on attempt ${currentAttempts}/${maxAttempts}. Next retry at ${nextScheduledAt.toISOString()}. Error: ${errMsg}`);
+
+            await prisma.platformPost.update({
+              where: { id: pPost.id },
+              data: {
+                status: 'RETRYING',
+                errorMessage: `Retry scheduled (${currentAttempts}/${maxAttempts}): ${errMsg}`,
+              },
+            });
+
+            await prisma.publishingJob.update({
+              where: { id: job.id },
+              data: {
+                status: 'RETRYING',
+                errorMessage: errMsg,
+                scheduledAt: nextScheduledAt,
+              },
+            });
+
+            await prisma.publishingAttempt.create({
+              data: {
+                publishingJobId: job.id,
+                status: 'RETRYING',
+                responseCode: result.errorCode ? 400 : 500,
+                responseBody: JSON.stringify({
+                  errorCode: result.errorCode || 'PLATFORM_ERROR',
+                  errorMessage: errMsg,
+                  attempt: currentAttempts,
+                  maxAttempts,
+                  nextRetryAt: nextScheduledAt.toISOString(),
+                }),
+                errorMessage: errMsg,
+              },
+            });
+
+            platformResults.push({
+              platformPostId: pPost.id,
+              platform: pPost.platform,
+              status: 'RETRYING',
+              errorMessage: errMsg,
+            });
+          } else {
+            failCount++;
+            await prisma.platformPost.update({
+              where: { id: pPost.id },
+              data: {
+                status: 'FAILED',
+                errorMessage: errMsg,
+              },
+            });
+
+            await prisma.publishingJob.update({
+              where: { id: job.id },
+              data: {
+                status: 'FAILED',
+                errorMessage: errMsg,
+                completedAt: new Date(),
+              },
+            });
+
+            await prisma.publishingAttempt.create({
+              data: {
+                publishingJobId: job.id,
+                status: 'FAILED',
+                responseCode: result.errorCode ? 400 : 500,
+                responseBody: JSON.stringify({
+                  errorCode: result.errorCode || 'PLATFORM_ERROR',
+                  errorMessage: errMsg,
+                  attempt: currentAttempts,
+                  maxAttempts,
+                }),
+                errorMessage: errMsg,
+              },
+            });
+
+            platformResults.push({
+              platformPostId: pPost.id,
+              platform: pPost.platform,
               status: 'FAILED',
               errorMessage: errMsg,
-            },
+            });
+          }
+        }
+      } catch (err: any) {
+        const errMsg = err?.message || 'Unexpected error during publishing';
+        const isRetryable = isRetryablePublishError(null, errMsg);
+        const canRetry = isRetryable && currentAttempts < maxAttempts;
+
+        if (canRetry) {
+          retryingCount++;
+          const backoffMinutes = Math.pow(2, currentAttempts);
+          const nextScheduledAt = new Date(Date.now() + backoffMinutes * 60 * 1000);
+
+          console.warn(`[PublishingEngine] PlatformPost ${pPost.id} (${pPost.platform}) unexpected retryable exception on attempt ${currentAttempts}/${maxAttempts}. Next retry at ${nextScheduledAt.toISOString()}. Error: ${errMsg}`);
+
+          await prisma.platformPost.update({
+            where: { id: pPost.id },
+            data: { status: 'RETRYING', errorMessage: `Retry scheduled (${currentAttempts}/${maxAttempts}): ${errMsg}` },
           });
 
           await prisma.publishingJob.update({
             where: { id: job.id },
-            data: {
-              status: 'FAILED',
-              errorMessage: errMsg,
-              completedAt: new Date(),
-            },
+            data: { status: 'RETRYING', errorMessage: errMsg, scheduledAt: nextScheduledAt },
           });
 
-          await prisma.publishingAttempt.create({
-            data: {
-              publishingJobId: job.id,
-              status: 'FAILED',
-              responseCode: result.errorCode ? 400 : 500,
-              responseBody: JSON.stringify({
-                errorCode: result.errorCode || 'PLATFORM_ERROR',
-                errorMessage: errMsg,
-              }),
-              errorMessage: errMsg,
-            },
+          platformResults.push({
+            platformPostId: pPost.id,
+            platform: pPost.platform,
+            status: 'RETRYING',
+            errorMessage: errMsg,
+          });
+        } else {
+          failCount++;
+          await prisma.platformPost.update({
+            where: { id: pPost.id },
+            data: { status: 'FAILED', errorMessage: errMsg },
+          });
+
+          await prisma.publishingJob.update({
+            where: { id: job.id },
+            data: { status: 'FAILED', errorMessage: errMsg, completedAt: new Date() },
           });
 
           platformResults.push({
@@ -484,44 +663,29 @@ export class PublishingEngine {
             errorMessage: errMsg,
           });
         }
-      } catch (err: any) {
-        failCount++;
-        const errMsg = err?.message || 'Unexpected error during publishing';
-        await prisma.platformPost.update({
-          where: { id: pPost.id },
-          data: { status: 'FAILED', errorMessage: errMsg },
-        });
-
-        await prisma.publishingJob.update({
-          where: { id: job.id },
-          data: { status: 'FAILED', errorMessage: errMsg, completedAt: new Date() },
-        });
-
-        platformResults.push({
-          platformPostId: pPost.id,
-          platform: pPost.platform,
-          status: 'FAILED',
-          errorMessage: errMsg,
-        });
       }
     }
 
     // Determine final master status
-    let finalStatus: 'PUBLISHED' | 'INBOX_DRAFT' | 'PROCESSING' | 'PARTIALLY_FAILED' | 'FAILED' = 'PUBLISHED';
-      const totalCount = successCount + failCount + processingCount + inboxDraftCount;
-      if (successCount === totalCount && successCount > 0) {
-        finalStatus = 'PUBLISHED';
-      } else if (inboxDraftCount === totalCount && inboxDraftCount > 0) {
-        finalStatus = 'INBOX_DRAFT';
-      } else if (successCount + inboxDraftCount === totalCount && (successCount > 0 || inboxDraftCount > 0)) {
-        finalStatus = successCount > 0 ? 'PUBLISHED' : 'INBOX_DRAFT';
-      } else if (failCount === totalCount && failCount > 0) {
-        finalStatus = 'FAILED';
-      } else if (processingCount > 0 && failCount === 0) {
-        finalStatus = 'PROCESSING';
-      } else if (failCount > 0) {
-        finalStatus = 'PARTIALLY_FAILED';
-      }
+    let finalStatus: 'PUBLISHED' | 'INBOX_DRAFT' | 'PROCESSING' | 'PARTIALLY_FAILED' | 'FAILED' | 'RETRYING' = 'PUBLISHED';
+    const totalCount = successCount + failCount + processingCount + inboxDraftCount + retryingCount;
+    if (successCount === totalCount && successCount > 0) {
+      finalStatus = 'PUBLISHED';
+    } else if (inboxDraftCount === totalCount && inboxDraftCount > 0) {
+      finalStatus = 'INBOX_DRAFT';
+    } else if (successCount + inboxDraftCount === totalCount && (successCount > 0 || inboxDraftCount > 0)) {
+      finalStatus = successCount > 0 ? 'PUBLISHED' : 'INBOX_DRAFT';
+    } else if (retryingCount > 0 && successCount === 0 && failCount === 0) {
+      finalStatus = 'RETRYING';
+    } else if (retryingCount > 0 && (successCount > 0 || processingCount > 0)) {
+      finalStatus = 'PROCESSING';
+    } else if (failCount === totalCount && failCount > 0) {
+      finalStatus = 'FAILED';
+    } else if (processingCount > 0 && failCount === 0) {
+      finalStatus = 'PROCESSING';
+    } else if (failCount > 0) {
+      finalStatus = 'PARTIALLY_FAILED';
+    }
 
     await prisma.contentPost.update({
       where: { id: contentPostId },
@@ -550,6 +714,8 @@ export class PublishingEngine {
           ? 'Post Published'
           : finalStatus === 'INBOX_DRAFT'
           ? 'Post Sent to Creator Inbox'
+          : finalStatus === 'RETRYING'
+          ? 'Post Retrying'
           : finalStatus === 'PROCESSING'
           ? 'Post Processing / Draft Uploaded'
           : finalStatus === 'PARTIALLY_FAILED'
@@ -560,10 +726,12 @@ export class PublishingEngine {
             ? `Your content was successfully published to ${successCount} platform(s).`
             : finalStatus === 'INBOX_DRAFT'
             ? `Your content was sent to TikTok Creator Inbox draft.`
+            : finalStatus === 'RETRYING'
+            ? `Publishing encountered a temporary issue on ${retryingCount} platform(s) and is automatically scheduled to retry.`
             : finalStatus === 'PROCESSING'
             ? `Your content was uploaded to ${processingCount} channel(s) and is currently processing / in draft.`
             : `${successCount} published, ${failCount} failed across connected accounts.`,
-        type: finalStatus === 'PUBLISHED' ? 'SUCCESS' : finalStatus === 'INBOX_DRAFT' ? 'INFO' : finalStatus === 'PROCESSING' ? 'INFO' : finalStatus === 'PARTIALLY_FAILED' ? 'WARNING' : 'ERROR',
+        type: finalStatus === 'PUBLISHED' ? 'SUCCESS' : finalStatus === 'INBOX_DRAFT' ? 'INFO' : finalStatus === 'PROCESSING' ? 'INFO' : finalStatus === 'RETRYING' ? 'WARNING' : finalStatus === 'PARTIALLY_FAILED' ? 'WARNING' : 'ERROR',
         link: `/published`,
       },
     });

@@ -1,28 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import prisma from '@/lib/prisma';
-import { WORKSPACE_TIMEZONE, zonedDateTimeToUtcDate } from '@/lib/timezone';
+import { WORKSPACE_TIMEZONE, zonedDateTimeToUtcDate, parseScheduleDateInput } from '@/lib/timezone';
 import { EntitlementError, assertCanCreateBillablePost, recordPostUsage } from '@/lib/billing';
 
 function parseScheduleDate(body: any, timezone: string) {
-  if (body.scheduledDate || body.scheduledTime) {
-    if (!body.scheduledDate || !body.scheduledTime) {
-      throw new Error('Publish Date and Publish Time are required.');
-    }
-
-    return zonedDateTimeToUtcDate(body.scheduledDate, body.scheduledTime, timezone);
-  }
-
-  if (!body.scheduledFor) {
+  const result = parseScheduleDateInput(body, timezone || WORKSPACE_TIMEZONE);
+  if (!result) {
     throw new Error('Scheduled date and time is required.');
   }
-
-  const scheduleDate = new Date(body.scheduledFor);
-  if (Number.isNaN(scheduleDate.getTime())) {
-    throw new Error('Scheduled date and time is invalid.');
-  }
-
-  return scheduleDate;
+  return result;
 }
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {

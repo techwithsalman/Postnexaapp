@@ -5,5 +5,8 @@
 [functions]
   directory = "netlify/functions"
 
+[functions."cron"]
+  schedule = "* * * * *"
+
 [[plugins]]
   package = "@netlify/plugin-nextjs"

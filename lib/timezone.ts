@@ -140,3 +140,71 @@ export function formatTimeInputForDisplay(timeValue: string) {
 
   return `${displayHour}:${String(minute).padStart(2, '0')} ${period}`;
 }
+
+/**
+ * Unifies parsing of scheduling date inputs across API routes and forms.
+ *
+ * Handles:
+ * 1. Explicit `scheduledDate` (YYYY-MM-DD) + `scheduledTime` (HH:mm) in a timezone (defaults to Asia/Karachi).
+ * 2. `scheduledFor` as an ISO string with explicit timezone/UTC offset (e.g. "2026-10-14T12:05:00.000Z").
+ * 3. `scheduledFor` as a bare date-time string lacking offset (e.g. "2026-10-14 17:05:00"), safely converted via fromZonedTime in the given timezone.
+ */
+export function parseScheduleDateInput(
+  body: {
+    scheduledFor?: string | Date | null;
+    scheduledDate?: string | null;
+    scheduledTime?: string | null;
+  },
+  timezone = WORKSPACE_TIMEZONE
+): Date | null {
+  if (!body) return null;
+
+  if (body.scheduledDate || body.scheduledTime) {
+    if (!body.scheduledDate || !body.scheduledTime) {
+      throw new Error('Both publish date and publish time are required.');
+    }
+    return zonedDateTimeToUtcDate(body.scheduledDate, body.scheduledTime, timezone);
+  }
+
+  if (body.scheduledFor === null || body.scheduledFor === undefined) {
+    return null;
+  }
+
+  if (body.scheduledFor instanceof Date) {
+    if (Number.isNaN(body.scheduledFor.getTime())) {
+      throw new Error('Scheduled date and time is invalid.');
+    }
+    return body.scheduledFor;
+  }
+
+  if (typeof body.scheduledFor === 'string') {
+    const trimmed = body.scheduledFor.trim();
+    if (!trimmed) return null;
+
+    // Check if the string already includes an ISO/UTC indicator (Z or offset [+-]\d{2}(:?\d{2})?)
+    const hasExplicitOffset = /(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+    if (hasExplicitOffset) {
+      const parsed = new Date(trimmed);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new Error('Scheduled date and time is invalid.');
+      }
+      return parsed;
+    }
+
+    // Bare date-time string without timezone offset: interpret in the specified timezone (default Asia/Karachi)
+    const normalized = trimmed.replace(' ', 'T');
+    const withSeconds = normalized.length === 16 ? `${normalized}:00` : normalized;
+    const zoned = fromZonedTime(withSeconds, timezone || WORKSPACE_TIMEZONE);
+    if (Number.isNaN(zoned.getTime())) {
+      throw new Error('Scheduled date and time is invalid.');
+    }
+    return zoned;
+  }
+
+  const parsed = new Date(body.scheduledFor as any);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error('Scheduled date and time is invalid.');
+  }
+  return parsed;
+}
+

@@ -9,84 +9,113 @@ import { processScheduledMediaCleanup } from '../storage/r2-cleanup';
  */
 export async function processDueScheduledPosts() {
   const now = new Date();
+  const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
   
-  console.log(`\nSCHEDULER TRIGGER:\n${now.toISOString()}`);
+  console.log(`\n[SCHEDULER TRIGGER] UTC: ${now.toISOString()}`);
 
-  // 1. Find candidate posts marked as SCHEDULED with scheduledFor <= now
+  // 1. Find candidate posts:
+  // - SCHEDULED posts where scheduledFor <= now
+  // - RETRYING posts where retry scheduled time / updatedAt <= now
+  // - Self-heal: PROCESSING posts stuck without updates for > 5 minutes
   const dueCandidates = await prisma.contentPost.findMany({
     where: {
-      status: 'SCHEDULED',
-      scheduledFor: {
-        lte: now,
-      },
+      OR: [
+        {
+          status: 'SCHEDULED',
+          scheduledFor: {
+            lte: now,
+          },
+        },
+        {
+          status: 'RETRYING',
+          updatedAt: {
+            lte: now,
+          },
+        },
+        {
+          status: 'PROCESSING',
+          updatedAt: {
+            lte: fiveMinutesAgo,
+          },
+        },
+      ],
     },
     select: {
       id: true,
+      status: true,
       scheduledFor: true,
       timezone: true,
+      updatedAt: true,
     },
     take: 10,
   });
 
   if (dueCandidates.length === 0) {
-    console.log(`[Queue Worker] No due posts found matching status='SCHEDULED' and scheduledFor <= ${now.toISOString()}`);
+    console.log(`[Queue Worker] No due posts found matching status='SCHEDULED', due 'RETRYING', or stuck 'PROCESSING' as of ${now.toISOString()}`);
   }
 
   const results = [];
   let claimedCount = 0;
 
   for (const candidate of dueCandidates) {
-    console.log(`\nPOST:\n${candidate.id}`);
-    console.log(`SCHEDULED AT:\n${candidate.scheduledFor ? candidate.scheduledFor.toISOString() : 'null'}`);
-    console.log(`CURRENT UTC:\n${now.toISOString()}`);
-    console.log(`TIMEZONE:\n${candidate.timezone || 'UTC'}`);
-    
-    const isDue = candidate.scheduledFor ? candidate.scheduledFor <= now : false;
-    console.log(`DUE:\n${isDue}`);
+    console.log(`\n[SCHEDULER CANDIDATE] ID: ${candidate.id}`);
+    console.log(`CURRENT STATUS: ${candidate.status}`);
+    console.log(`SCHEDULED AT: ${candidate.scheduledFor ? candidate.scheduledFor.toISOString() : 'null'}`);
+    console.log(`CURRENT UTC: ${now.toISOString()}`);
+    console.log(`TIMEZONE: ${candidate.timezone || 'UTC'}`);
 
-    // 2. Atomically claim the job: transition status to PROCESSING ONLY IF current status is STILL SCHEDULED
-    const claimResult = await prisma.contentPost.updateMany({
-      where: {
-        id: candidate.id,
-        status: 'SCHEDULED',
-      },
-      data: {
-        status: 'PROCESSING',
-      },
-    });
+    // 2. Atomically claim the job
+    let claimResult = { count: 0 };
+    if (candidate.status === 'SCHEDULED') {
+      claimResult = await prisma.contentPost.updateMany({
+        where: { id: candidate.id, status: 'SCHEDULED' },
+        data: { status: 'PROCESSING', updatedAt: now },
+      });
+    } else if (candidate.status === 'RETRYING') {
+      claimResult = await prisma.contentPost.updateMany({
+        where: { id: candidate.id, status: 'RETRYING' },
+        data: { status: 'PROCESSING', updatedAt: now },
+      });
+    } else if (candidate.status === 'PROCESSING') {
+      // Re-claim stuck post atomically
+      claimResult = await prisma.contentPost.updateMany({
+        where: { id: candidate.id, status: 'PROCESSING', updatedAt: { lte: fiveMinutesAgo } },
+        data: { updatedAt: now },
+      });
+    }
 
     if (claimResult.count === 0) {
-      console.log(`CLAIM RESULT:\nskipped (already claimed)`);
+      console.log(`CLAIM RESULT: skipped (already claimed by concurrent worker)`);
       continue;
     }
 
-    console.log(`CLAIM RESULT:\nclaimed`);
+    console.log(`CLAIM RESULT: claimed successfully`);
     claimedCount++;
 
     try {
       const result = await PublishingEngine.publishContentPost(candidate.id);
       
       const success = result && result.overallStatus && result.overallStatus !== 'FAILED';
-      console.log(`PUBLISH RESULT:\n${success ? 'success' : 'failure'}`);
+      console.log(`PUBLISH RESULT: ${success ? 'success' : 'failure'} (${result?.overallStatus})`);
       
       if (!success) {
-        console.log(`ERROR:\n`, JSON.stringify(result, null, 2));
+        console.log(`ERROR DETAILS:`, JSON.stringify(result, null, 2));
       }
       
       results.push(result);
     } catch (err: any) {
-      console.log(`PUBLISH RESULT:\nfailure`);
-      console.log(`ERROR:\n`, err?.message || err);
+      console.log(`PUBLISH RESULT: failure (unhandled exception)`);
+      console.log(`ERROR:`, err?.message || err);
       
-      // Fallback transition to FAILED if the engine threw an exception completely
+      // Fallback transition to FAILED if the engine threw an unhandled exception
       await prisma.contentPost.updateMany({
         where: { id: candidate.id, status: 'PROCESSING' },
-        data: { status: 'FAILED' }
+        data: { status: 'FAILED' },
       }).catch(() => {});
     }
   }
 
-  // 3. Maintenance trigger: process background media asset cleanup
+  // 3. Maintenance trigger: process background reconciliation and media asset cleanup
   console.log('[RECONCILE] Starting automatic reconciliation for PROCESSING posts...');
   await PublishingEngine.reconcileProcessingPosts();
 

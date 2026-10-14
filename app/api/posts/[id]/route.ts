@@ -3,30 +3,13 @@ import { verifyCsrfOrigin } from '@/lib/csrf';
 import prisma from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
 import { PublishingEngine } from '@/lib/queue/publisher';
-import { WORKSPACE_TIMEZONE, zonedDateTimeToUtcDate } from '@/lib/timezone';
+import { WORKSPACE_TIMEZONE, zonedDateTimeToUtcDate, parseScheduleDateInput } from '@/lib/timezone';
 import { EntitlementError, assertCanCreateBillablePost, recordPostUsage } from '@/lib/billing';
 import { validateWorkspacePostTargets } from '@/lib/social-account-validation';
 import { resolveMediaAccessUrl } from '@/lib/storage/r2';
 
 function parseScheduleDate(body: any, timezone: string) {
-  if (body.scheduledFor === null) return null;
-
-  if (body.scheduledDate || body.scheduledTime) {
-    if (!body.scheduledDate || !body.scheduledTime) {
-      throw new Error('Publish Date and Publish Time are required.');
-    }
-
-    return zonedDateTimeToUtcDate(body.scheduledDate, body.scheduledTime, timezone);
-  }
-
-  if (!body.scheduledFor) return null;
-
-  const scheduleDate = new Date(body.scheduledFor);
-  if (Number.isNaN(scheduleDate.getTime())) {
-    throw new Error('Scheduled date and time is invalid.');
-  }
-
-  return scheduleDate;
+  return parseScheduleDateInput(body, timezone || WORKSPACE_TIMEZONE);
 }
 
 function dedupePlatformSettingsByAccount(platformSettings: any[]) {
