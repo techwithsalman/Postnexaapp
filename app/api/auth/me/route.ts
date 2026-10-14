@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getCurrentUser } from '@/lib/auth';
+import { cookies } from 'next/headers';
+import { getCurrentUser, getSession, AUTH_COOKIE_NAME } from '@/lib/auth';
+import { generateCsrfToken } from '@/lib/csrf';
 import prisma from '@/lib/prisma';
 
 export async function GET() {
@@ -9,7 +11,10 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    return NextResponse.json({
+    const session = await getSession();
+    const token = session ? generateCsrfToken(cookies().get(AUTH_COOKIE_NAME)?.value || '') : null;
+
+    const res = NextResponse.json({
       user: {
         id: user.id,
         email: user.email,
@@ -20,7 +25,19 @@ export async function GET() {
         status: user.status,
       },
       activeWorkspace: user.activeWorkspace,
+      csrfToken: token,
     });
+
+    if (token) {
+      res.cookies.set('postnexa_csrf_token', token, {
+        path: '/',
+        httpOnly: false,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+      });
+    }
+
+    return res;
   } catch (error: any) {
     return NextResponse.json({ error: error.message || 'Server error' }, { status: 500 });
   }

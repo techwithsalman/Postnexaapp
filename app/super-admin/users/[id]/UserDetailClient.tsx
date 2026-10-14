@@ -24,7 +24,7 @@ function computePaymentStatus(sub: any) {
   return 'EXPIRED';
 }
 
-export function UserDetailClient({ detail, plans }: { detail: any, plans: any[] }) {
+export function UserDetailClient({ detail, plans, csrfToken: initialCsrfToken }: { detail: any, plans: any[], csrfToken?: string }) {
   const router = useRouter();
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null);
@@ -34,9 +34,31 @@ export function UserDetailClient({ detail, plans }: { detail: any, plans: any[] 
     setLoadingAction(action);
     setMessage(null);
     try {
+      let activeCsrfToken = initialCsrfToken;
+      if (!activeCsrfToken && typeof document !== 'undefined') {
+        const match = document.cookie.match(/(?:^|;\s*)(?:postnexa_csrf_token|csrf_token)=([^;]+)/);
+        if (match && match[1]) activeCsrfToken = decodeURIComponent(match[1]);
+      }
+      if (!activeCsrfToken) {
+        try {
+          const csrfRes = await fetch('/api/csrf');
+          if (csrfRes.ok) {
+            const csrfData = await csrfRes.json();
+            activeCsrfToken = csrfData.csrfToken;
+          }
+        } catch {}
+      }
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (activeCsrfToken) {
+        headers['X-CSRF-Token'] = activeCsrfToken;
+      }
+
       const res = await fetch(`/api/super-admin/users/${detail.user.id}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ action, ...payload })
       });
       let data: any = {};

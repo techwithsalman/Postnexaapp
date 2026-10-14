@@ -94,6 +94,17 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
     const { workspaceId } = target;
 
+    let action = body.action;
+    if (!action) {
+      if (body.status === 'SUSPENDED') action = 'suspend';
+      else if (body.status === 'ACTIVE') action = 'unsuspend';
+      else if (body.planCode) action = 'change_plan';
+      else if (body.plan) { action = 'change_plan'; body.planCode = body.plan; }
+      else if (body.extendTrialDays || body.trialDays) action = 'extend_trial';
+      else if (body.bonusCredits || body.creditType) action = 'add_credits';
+    }
+    body.action = action;
+
     if (body.action === 'grant_complimentary_access') {
       const expiry = resolveExpiry(body);
       const override = await grantPlanOverride({
@@ -294,3 +305,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return adminErrorResponse(error);
   }
 }
+
+export async function PATCH(req: NextRequest, context: { params: { id: string } }) {
+  return POST(req, context);
+}
+
