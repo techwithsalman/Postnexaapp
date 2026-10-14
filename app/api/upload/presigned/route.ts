@@ -46,11 +46,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const MAX_FILE_SIZE = 500 * 1024 * 1024; // 500 MB maximum for Cloudflare R2 direct uploads
     const fileSize = size || 10 * 1024 * 1024; // Default 10MB check if unprovided
 
-    if (fileSize > 50 * 1024 * 1024) {
+    if (fileSize > MAX_FILE_SIZE) {
       return NextResponse.json(
-        { error: 'File is too large. Maximum size is 50 MB.' },
+        { error: 'File is too large. Maximum size is 500 MB.' },
         { status: 413 }
       );
     }

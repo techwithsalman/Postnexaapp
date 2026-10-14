@@ -1,6 +1,15 @@
 import fs from 'fs';
 import path from 'path';
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { 
+  S3Client, 
+  PutObjectCommand, 
+  GetObjectCommand, 
+  DeleteObjectCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 export interface StorageUploadResult {
@@ -68,6 +77,131 @@ export async function getPresignedUploadUrl(
   const uploadUrl = await getSignedUrl(client, command, { expiresIn: expiresInSeconds });
 
   return { uploadUrl, objectKey };
+}
+
+/**
+ * Initiate an S3/R2 Multipart Upload for large videos (up to 500MB+)
+ */
+export async function initiateR2MultipartUpload(
+  workspaceId: string,
+  fileName: string,
+  mimeType: string
+): Promise<{ uploadId: string; objectKey: string }> {
+  if (!isR2Configured()) {
+    throw new Error('Cloudflare R2 is not configured in environment variables.');
+  }
+
+  const client = getR2Client();
+  const bucketName = process.env.R2_BUCKET_NAME!;
+  const objectKey = buildR2ObjectKey(workspaceId, fileName);
+
+  const command = new CreateMultipartUploadCommand({
+    Bucket: bucketName,
+    Key: objectKey,
+    ContentType: mimeType,
+  });
+
+  const res = await client.send(command);
+  if (!res.UploadId) {
+    throw new Error('Failed to initiate R2 multipart upload session.');
+  }
+
+  return { uploadId: res.UploadId, objectKey };
+}
+
+/**
+ * Generate a presigned URL to upload a single part in a multipart upload
+ */
+export async function getPresignedPartUploadUrl(
+  workspaceId: string,
+  objectKey: string,
+  uploadId: string,
+  partNumber: number,
+  expiresInSeconds = 900
+): Promise<string> {
+  if (!isR2Configured()) {
+    throw new Error('Cloudflare R2 is not configured in environment variables.');
+  }
+
+  if (!verifyR2ObjectWorkspaceOwnership(objectKey, workspaceId)) {
+    throw new Error('Unauthorized cross-client access to R2 object key.');
+  }
+
+  const client = getR2Client();
+  const bucketName = process.env.R2_BUCKET_NAME!;
+
+  const command = new UploadPartCommand({
+    Bucket: bucketName,
+    Key: objectKey,
+    UploadId: uploadId,
+    PartNumber: partNumber,
+  });
+
+  return getSignedUrl(client, command, { expiresIn: expiresInSeconds });
+}
+
+/**
+ * Complete an S3/R2 Multipart Upload after all parts have been uploaded
+ */
+export async function completeR2MultipartUpload(
+  workspaceId: string,
+  objectKey: string,
+  uploadId: string,
+  parts: Array<{ PartNumber: number; ETag: string }>
+): Promise<{ success: boolean; objectKey: string }> {
+  if (!isR2Configured()) {
+    throw new Error('Cloudflare R2 is not configured in environment variables.');
+  }
+
+  if (!verifyR2ObjectWorkspaceOwnership(objectKey, workspaceId)) {
+    throw new Error('Unauthorized cross-client access to R2 object key.');
+  }
+
+  const client = getR2Client();
+  const bucketName = process.env.R2_BUCKET_NAME!;
+
+  const command = new CompleteMultipartUploadCommand({
+    Bucket: bucketName,
+    Key: objectKey,
+    UploadId: uploadId,
+    MultipartUpload: {
+      Parts: parts.sort((a, b) => a.PartNumber - b.PartNumber),
+    },
+  });
+
+  await client.send(command);
+  return { success: true, objectKey };
+}
+
+/**
+ * Abort an S3/R2 Multipart Upload if cancelled or failed
+ */
+export async function abortR2MultipartUpload(
+  workspaceId: string,
+  objectKey: string,
+  uploadId: string
+): Promise<{ success: boolean }> {
+  if (!isR2Configured()) return { success: true };
+
+  if (!verifyR2ObjectWorkspaceOwnership(objectKey, workspaceId)) {
+    return { success: false };
+  }
+
+  try {
+    const client = getR2Client();
+    const bucketName = process.env.R2_BUCKET_NAME!;
+
+    const command = new AbortMultipartUploadCommand({
+      Bucket: bucketName,
+      Key: objectKey,
+      UploadId: uploadId,
+    });
+
+    await client.send(command);
+    return { success: true };
+  } catch {
+    return { success: false };
+  }
 }
 
 /**

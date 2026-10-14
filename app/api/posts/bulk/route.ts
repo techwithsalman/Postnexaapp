@@ -16,6 +16,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'No items provided' }, { status: 400 });
     }
 
+    if (items.length > 50) {
+      return NextResponse.json({ error: 'Maximum 50 items allowed per batch.' }, { status: 400 });
+    }
+
     // Validate that all accounts belong to the workspace
     const accountIds = new Set(items.flatMap((i: any) => i.platformSettings.map((p: any) => p.socialAccountId)));
     const accounts = await prisma.socialAccount.findMany({

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { PlatformIcon } from '@/components/ui/PlatformIcons';
@@ -12,6 +12,10 @@ import {
   Trash2,
   CheckCircle2,
   Sliders,
+  AlertCircle,
+  RotateCcw,
+  Clock,
+  Loader2,
 } from 'lucide-react';
 import { zonedDateTimeToUtcIso, WORKSPACE_TIMEZONE } from '@/lib/timezone';
 
@@ -23,8 +27,11 @@ interface SocialAccount {
   status: string;
 }
 
-interface BulkItem {
+export type BulkItemStatus = 'QUEUED' | 'UPLOADING' | 'RETRYING' | 'UPLOADED' | 'ERROR';
+
+export interface BulkItem {
   id: string;
+  file?: File;
   mediaAssetId?: string;
   name: string;
   url: string;
@@ -35,8 +42,15 @@ interface BulkItem {
   scheduledDate: string;
   scheduledTime: string;
   selectedAccountIds: string[];
-  status: 'PENDING' | 'UPLOADING' | 'UPLOADED' | 'ERROR';
+  status: BulkItemStatus;
+  progress: number;
+  retryCount: number;
+  errorMessage?: string;
 }
+
+const MAX_BATCH_LIMIT = 50;
+const MAX_CONCURRENT_UPLOADS = 3;
+const MAX_RETRIES = 3;
 
 export default function BulkUploadPage() {
   const router = useRouter();
@@ -47,6 +61,9 @@ export default function BulkUploadPage() {
   const [loadingAccounts, setLoadingAccounts] = useState(true);
 
   const [items, setItems] = useState<BulkItem[]>([]);
+  const itemsRef = useRef<BulkItem[]>(items);
+  const activeUploadsRef = useRef<number>(0);
+
   const [bulkMasterCaption, setBulkMasterCaption] = useState('');
   const [applyToAllVideos, setApplyToAllVideos] = useState(true);
 
@@ -84,6 +101,13 @@ export default function BulkUploadPage() {
   const [successBanner, setSuccessBanner] = useState(false);
   const [scheduleGenerated, setScheduleGenerated] = useState(false);
   const [generateError, setGenerateError] = useState('');
+  const [batchWarning, setBatchWarning] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Sync ref whenever items change
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   useEffect(() => {
     async function loadAccounts() {
@@ -97,7 +121,7 @@ export default function BulkUploadPage() {
           setSelectedAccountIds(fetchedAccounts.map((a: any) => a.id));
         }
       } catch (e: any) {
-        console.error(e);
+        console.error('Failed to load social accounts:', e);
       } finally {
         setLoadingAccounts(false);
       }
@@ -168,89 +192,256 @@ export default function BulkUploadPage() {
     setScheduleGenerated(true);
   };
 
-  const uploadFile = async (file: File, itemId: string) => {
+  // Upload runner with 3x retry exponential backoff
+  const executeUpload = useCallback(async (itemId: string, file: File, currentRetry = 0) => {
     try {
-      setItems((prev) => prev.map((i) => i.id === itemId ? { ...i, status: 'UPLOADING' } : i));
-
+      // Step 1: Request presigned direct-to-R2 upload URL
       const presignedRes = await fetch('/api/upload/presigned', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ filename: file.name, mimeType: file.type, size: file.size })
       });
       const presignedData = await presignedRes.json();
-      if (!presignedRes.ok) throw new Error(presignedData.error);
+      if (!presignedRes.ok) {
+        throw new Error(presignedData.error || 'Failed to acquire presigned R2 upload URL');
+      }
 
-      const r2Res = await fetch(presignedData.uploadUrl, {
-        method: 'PUT',
-        body: file,
-        headers: { 'Content-Type': file.type }
+      // Step 2: Direct browser PUT to Cloudflare R2 with live progress tracking
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', presignedData.uploadUrl, true);
+        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && event.total > 0) {
+            const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+            setItems(prev => {
+              const updated = prev.map(i => i.id === itemId ? { ...i, progress: percent } : i);
+              itemsRef.current = updated;
+              return updated;
+            });
+          }
+        };
+
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            reject(new Error(`R2 upload rejected (HTTP ${xhr.status})`));
+          }
+        };
+
+        xhr.onerror = () => reject(new Error('Network error uploading directly to R2'));
+        xhr.ontimeout = () => reject(new Error('R2 upload connection timed out'));
+        xhr.send(file);
       });
-      if (!r2Res.ok) throw new Error('Failed to upload to R2');
 
+      // Step 3: Finalize single-copy MediaAsset in database
       const finalizeRes = await fetch('/api/upload/finalize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           objectKey: presignedData.objectKey,
           filename: file.name,
-          mimeType: file.type,
+          mimeType: file.type || 'video/mp4',
           size: file.size
         })
       });
       const finalizeData = await finalizeRes.json();
-      if (!finalizeRes.ok) throw new Error(finalizeData.error);
+      if (!finalizeRes.ok) {
+        throw new Error(finalizeData.error || 'Failed to register media asset');
+      }
 
-      setItems((prev) => prev.map((i) => i.id === itemId ? {
-        ...i,
-        status: 'UPLOADED',
-        mediaAssetId: finalizeData.media.id,
-        url: finalizeData.media.url
-      } : i));
+      // Upload completed successfully
+      setItems(prev => {
+        const updated = prev.map(i => i.id === itemId ? {
+          ...i,
+          status: 'UPLOADED' as const,
+          progress: 100,
+          mediaAssetId: finalizeData.media.id,
+          url: finalizeData.media.url,
+          errorMessage: undefined,
+        } : i);
+        itemsRef.current = updated;
+        return updated;
+      });
 
-    } catch (err) {
-      console.error(err);
-      setItems((prev) => prev.map((i) => i.id === itemId ? { ...i, status: 'ERROR' } : i));
+      activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1);
+      pumpQueue();
+
+    } catch (err: any) {
+      const errorMsg = err?.message || 'Upload error';
+      const nextRetry = currentRetry + 1;
+
+      if (nextRetry <= MAX_RETRIES) {
+        // Exponential backoff: 1s, 2s, 4s
+        const backoffMs = Math.pow(2, nextRetry - 1) * 1000;
+
+        setItems(prev => {
+          const updated = prev.map(i => i.id === itemId ? {
+            ...i,
+            status: 'RETRYING' as const,
+            retryCount: nextRetry,
+            errorMessage: `Retrying (attempt ${nextRetry}/${MAX_RETRIES}) in ${backoffMs / 1000}s...`,
+          } : i);
+          itemsRef.current = updated;
+          return updated;
+        });
+
+        setTimeout(() => {
+          setItems(prev => {
+            const updated = prev.map(i => i.id === itemId ? {
+              ...i,
+              status: 'UPLOADING' as const,
+            } : i);
+            itemsRef.current = updated;
+            return updated;
+          });
+          executeUpload(itemId, file, nextRetry);
+        }, backoffMs);
+
+      } else {
+        // Max retries exhausted
+        setItems(prev => {
+          const updated = prev.map(i => i.id === itemId ? {
+            ...i,
+            status: 'ERROR' as const,
+            errorMessage: `${errorMsg} (Failed after ${MAX_RETRIES} retries)`,
+          } : i);
+          itemsRef.current = updated;
+          return updated;
+        });
+
+        activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1);
+        pumpQueue();
+      }
     }
+  }, []);
+
+  // Concurrency queue processor (Strict limit of 3 simultaneous uploads)
+  const pumpQueue = useCallback(() => {
+    while (activeUploadsRef.current < MAX_CONCURRENT_UPLOADS) {
+      const nextItem = itemsRef.current.find(i => i.status === 'QUEUED');
+      if (!nextItem || !nextItem.file) break;
+
+      activeUploadsRef.current++;
+
+      // Optimistically mark as UPLOADING in ref to prevent duplicate worker pickup
+      itemsRef.current = itemsRef.current.map(i =>
+        i.id === nextItem.id ? { ...i, status: 'UPLOADING' as const } : i
+      );
+
+      setItems(prev => prev.map(i =>
+        i.id === nextItem.id ? { ...i, status: 'UPLOADING' as const } : i
+      ));
+
+      executeUpload(nextItem.id, nextItem.file, nextItem.retryCount || 0);
+    }
+  }, [executeUpload]);
+
+  // Handle batch selection / drop with 50-file limit enforcement
+  const handleBatchUpload = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+
+    const currentCount = itemsRef.current.length;
+    const availableSlots = MAX_BATCH_LIMIT - currentCount;
+
+    if (availableSlots <= 0) {
+      setBatchWarning(`Batch limit of ${MAX_BATCH_LIMIT} items reached. Please submit or clear existing items before adding more.`);
+      return;
+    }
+
+    const allFiles = Array.from(fileList);
+    const acceptedFiles = allFiles.slice(0, availableSlots);
+
+    if (allFiles.length > availableSlots) {
+      setBatchWarning(`Added ${availableSlots} files. Batch is capped at ${MAX_BATCH_LIMIT} items.`);
+    } else {
+      setBatchWarning('');
+    }
+
+    const newItems: BulkItem[] = acceptedFiles.map((file, idx) => ({
+      id: `bulk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${idx}`,
+      file,
+      name: file.name,
+      url: '',
+      size: file.size,
+      mimeType: file.type || 'video/mp4',
+      caption: bulkMasterCaption || `Video content item #${currentCount + idx + 1}`,
+      scheduledDate: startDate,
+      scheduledTime: '12:00',
+      selectedAccountIds: [...selectedAccountIds],
+      status: 'QUEUED',
+      progress: 0,
+      retryCount: 0,
+    }));
+
+    setItems((prev) => {
+      const merged = [...prev, ...newItems];
+      itemsRef.current = merged;
+      return merged;
+    });
+
+    // Trigger queue pump after state commit
+    setTimeout(() => {
+      pumpQueue();
+    }, 50);
   };
 
-  const handleBatchUpload = (files: FileList | null) => {
-    if (!files) return;
-    const newItems: BulkItem[] = [];
+  const handleManualRetry = (itemId: string) => {
+    const item = itemsRef.current.find(i => i.id === itemId);
+    if (!item || !item.file) return;
 
-    Array.from(files).forEach((file, idx) => {
-      const id = `bulk_${Date.now()}_${idx}`;
-      newItems.push({
-        id,
-        name: file.name,
-        url: '', // will be set after upload
-        size: file.size,
-        mimeType: file.type || 'video/mp4',
-        caption: bulkMasterCaption || `Video content item #${items.length + idx + 1}`,
-        scheduledDate: startDate,
-        scheduledTime: '12:00',
-        selectedAccountIds: [...selectedAccountIds],
-        status: 'PENDING',
-      });
+    setItems(prev => {
+      const updated = prev.map(i => i.id === itemId ? {
+        ...i,
+        status: 'QUEUED' as const,
+        progress: 0,
+        retryCount: 0,
+        errorMessage: undefined,
+      } : i);
+      itemsRef.current = updated;
+      return updated;
     });
 
-    setItems((prev) => [...prev, ...newItems]);
+    setTimeout(() => {
+      pumpQueue();
+    }, 50);
+  };
 
-    // Start uploads
-    const filesArray = Array.from(files);
-    newItems.forEach((item, idx) => {
-      uploadFile(filesArray[idx], item.id);
+  const handleDeleteItem = (itemId: string) => {
+    const item = itemsRef.current.find(i => i.id === itemId);
+    if (item && (item.status === 'UPLOADING' || item.status === 'RETRYING')) {
+      activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1);
+    }
+
+    setItems(prev => {
+      const updated = prev.filter(i => i.id !== itemId);
+      itemsRef.current = updated;
+      return updated;
     });
+
+    setTimeout(() => {
+      pumpQueue();
+    }, 50);
   };
 
   const handleSaveAllBulk = async () => {
-    if (items.some(i => i.status === 'UPLOADING' || i.status === 'PENDING')) {
-      alert("Please wait for all uploads to complete.");
+    const hasUnfinished = items.some(i => i.status === 'QUEUED' || i.status === 'UPLOADING' || i.status === 'RETRYING');
+    if (hasUnfinished) {
+      alert("Please wait for all active uploads to complete before confirming the batch.");
+      return;
+    }
+
+    const uploadedItems = items.filter(i => i.status === 'UPLOADED');
+    if (uploadedItems.length === 0) {
+      alert("No successfully uploaded items to schedule.");
       return;
     }
 
     setSaving(true);
     try {
-      const payloadItems = items.filter(i => i.status === 'UPLOADED').map(item => {
+      const payloadItems = uploadedItems.map(item => {
         const utcIso = zonedDateTimeToUtcIso(item.scheduledDate, item.scheduledTime, timezone);
         
         const platformSettings = accounts
@@ -279,7 +470,7 @@ export default function BulkUploadPage() {
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      if (!res.ok) throw new Error(data.error || 'Failed to schedule bulk posts');
 
       setSuccessBanner(true);
       setTimeout(() => {
@@ -293,6 +484,19 @@ export default function BulkUploadPage() {
     }
   };
 
+  const formatFileSize = (bytes: number) => {
+    if (bytes >= 1024 * 1024) {
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    return `${Math.round(bytes / 1024)} KB`;
+  };
+
+  // Queue metrics
+  const queuedCount = items.filter(i => i.status === 'QUEUED').length;
+  const uploadingCount = items.filter(i => i.status === 'UPLOADING' || i.status === 'RETRYING').length;
+  const uploadedCount = items.filter(i => i.status === 'UPLOADED').length;
+  const errorCount = items.filter(i => i.status === 'ERROR').length;
+
   return (
     <AppLayout title="Bulk Upload & Automatic Schedule Generator">
       <div className="max-w-[1440px] w-full mx-auto">
@@ -301,9 +505,24 @@ export default function BulkUploadPage() {
           Batch Media Uploader & Schedule Matrix
         </h1>
         <p className="text-sm md:text-base text-slate-500 mt-1.5">
-          Upload up to 50 videos simultaneously and generate multi-day posting schedules automatically.
+          Upload up to 50 videos (max 3 concurrent, 500 MB each) with single-copy Cloudflare R2 storage and automatic schedule matrix generation.
         </p>
       </div>
+
+      {batchWarning && (
+        <div className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-sm font-semibold flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+            <span>{batchWarning}</span>
+          </div>
+          <button 
+            onClick={() => setBatchWarning('')}
+            className="text-amber-700 hover:text-amber-900 text-xs font-bold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {successBanner && (
         <div className="mb-8 p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-semibold flex items-center gap-3">
@@ -483,7 +702,18 @@ export default function BulkUploadPage() {
           {/* Multi-Dropzone */}
           <div
             onClick={() => fileInputRef.current?.click()}
-            className="cursor-pointer border-2 border-dashed border-slate-300 hover:border-[#F16A21] rounded-[32px] p-10 text-center bg-slate-50/60 hover:bg-[#FFF4EE]/30 transition-all group shadow-xs"
+            onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              handleBatchUpload(e.dataTransfer.files);
+            }}
+            className={`cursor-pointer border-2 border-dashed rounded-[32px] p-10 text-center transition-all group shadow-xs ${
+              isDragging 
+                ? 'border-[#F16A21] bg-[#FFF4EE]/60 scale-[1.01]' 
+                : 'border-slate-300 hover:border-[#F16A21] bg-slate-50/60 hover:bg-[#FFF4EE]/30'
+            }`}
           >
             <input
               ref={fileInputRef}
@@ -497,10 +727,10 @@ export default function BulkUploadPage() {
               <Upload className="w-6 h-6" />
             </div>
             <p className="text-base font-bold text-slate-900">
-              Drop batch video & image files here to add to queue
+              Drop batch video & image files here (up to 50 items)
             </p>
             <p className="text-xs md:text-sm text-slate-500 mt-1.5">
-              Supports multiple files at once (MP4, MOV, JPG, PNG)
+              Supports MP4, MOV, JPG, PNG up to 500 MB per file • Max 3 simultaneous uploads
             </p>
           </div>
         </div>
@@ -514,21 +744,48 @@ export default function BulkUploadPage() {
             <div className="flex items-center gap-3">
               <Layers className="w-5 h-5 text-[#F16A21]" />
               <h3 className="text-lg md:text-xl font-bold text-slate-900">
-                Queued Content Items ({items.length})
+                Queued Content Items ({items.length} / {MAX_BATCH_LIMIT})
               </h3>
             </div>
+
+            {/* Queue Concurrency Status Badges */}
+            <div className="flex flex-wrap items-center gap-2 mt-1">
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold border border-slate-200">
+                Total: {items.length}
+              </span>
+              {queuedCount > 0 && (
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 font-semibold border border-amber-200 flex items-center gap-1">
+                  <Clock className="w-3 h-3" /> Queued: {queuedCount}
+                </span>
+              )}
+              {uploadingCount > 0 && (
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 font-semibold border border-blue-200 flex items-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" /> Uploading: {uploadingCount} (max 3)
+                </span>
+              )}
+              {uploadedCount > 0 && (
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200 flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3" /> Ready: {uploadedCount}
+                </span>
+              )}
+              {errorCount > 0 && (
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-red-50 text-red-700 font-semibold border border-red-200 flex items-center gap-1">
+                  <AlertCircle className="w-3 h-3" /> Failed: {errorCount}
+                </span>
+              )}
+            </div>
+
             {scheduleGenerated && items.length > 0 && (
-              <div className="text-sm font-semibold text-slate-500">
+              <div className="text-sm font-semibold text-slate-500 mt-1">
                 {items.length} videos • {postsPerDay} posts/day • {Math.ceil(items.length / postsPerDay)} publishing days<br/>
                 Starts {items[0]?.scheduledDate} • Timezone: {timezone}
               </div>
             )}
           </div>
 
-
           <button
             onClick={handleSaveAllBulk}
-            disabled={saving || items.length === 0 || !scheduleGenerated || items.some(i => i.status !== 'UPLOADED' && i.status !== 'ERROR')}
+            disabled={saving || items.length === 0 || !scheduleGenerated || items.some(i => i.status === 'QUEUED' || i.status === 'UPLOADING' || i.status === 'RETRYING')}
             className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F16A21] hover:bg-[#D95610] text-white text-sm font-black shadow-lg shadow-orange-500/25 transition-all disabled:opacity-50"
           >
             {saving ? (
@@ -536,88 +793,164 @@ export default function BulkUploadPage() {
             ) : (
               <>
                 <Calendar className="w-4 h-4" />
-                <span>Confirm & Schedule All ({items.length})</span>
+                <span>Confirm & Schedule All ({uploadedCount})</span>
               </>
             )}
           </button>
         </div>
 
-        <div className="space-y-4">
-          {items.map((item, idx) => (
-            <div
-              key={item.id}
-              className="p-5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-5"
-            >
-              <div className="flex items-center gap-4 overflow-hidden w-full md:w-auto flex-1">
-                <span className="w-7 text-center text-sm font-black text-slate-400 shrink-0">
-                  {String(idx + 1).padStart(2, '0')}
-                </span>
-                <div className="w-16 h-16 rounded-xl bg-white overflow-hidden shrink-0 border border-slate-200 flex items-center justify-center shadow-xs">
-                  {item.status === 'UPLOADED' && item.url ? (
-                     item.mimeType.startsWith('video') ? (
-                       <video src={item.url} className="w-full h-full object-cover" />
-                     ) : (
-                       // eslint-disable-next-line @next/next/no-img-element
-                       <img src={item.url} alt="" className="w-full h-full object-cover" />
-                     )
-                  ) : item.status === 'UPLOADING' ? (
-                     <div className="w-6 h-6 border-2 border-[#F16A21] border-t-transparent rounded-full animate-spin" />
-                  ) : (
-                    <span className="text-xs text-slate-400">Wait</span>
-                  )}
-                </div>
-                <div className="overflow-hidden flex-1">
-                  <p className="text-sm md:text-base font-bold text-slate-900 truncate">{item.name}</p>
-                  
-                  <input 
-                    type="text" 
-                    value={item.caption}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setItems(prev => prev.map(i => i.id === item.id ? { ...i, caption: val } : i));
-                    }}
-                    className="w-full text-xs md:text-sm mt-1 p-1 bg-transparent border-b border-slate-300 text-slate-800 focus:outline-none focus:border-[#F16A21]"
-                    placeholder="Caption..."
-                  />
-
-                  <div className="flex items-center gap-1.5 mt-2">
-                    {accounts.filter(a => item.selectedAccountIds.includes(a.id)).map(a => (
-                       <div key={a.id} className="relative group">
-                         <PlatformIcon platform={a.platform} size={16} className="w-4 h-4 rounded" />
-                       </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              
-              {/* Schedule time controls & delete */}
-              <div className="flex flex-col items-start md:items-end justify-center gap-2 shrink-0 pt-3 md:pt-0 border-t md:border-t-0 border-slate-200">
-                {scheduleGenerated ? (
-                  <div className="flex flex-col items-start md:items-end mb-1">
-                    <span className="text-sm font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
-                      {item.scheduledDate} at {item.scheduledTime}
-                    </span>
-                    <span className="text-[10px] text-slate-400 mt-1 font-semibold uppercase">{timezone}</span>
-                  </div>
-                ) : (
-                  <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-1 rounded-lg mb-1 border border-amber-200">
-                    Needs Schedule Matrix
+        {items.length === 0 ? (
+          <div className="py-12 text-center text-slate-400 text-sm">
+            No items in queue. Drag & drop files or click above to add up to 50 videos.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {items.map((item, idx) => (
+              <div
+                key={item.id}
+                className="p-5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-5 transition-all"
+              >
+                <div className="flex items-center gap-4 overflow-hidden w-full md:w-auto flex-1">
+                  <span className="w-7 text-center text-sm font-black text-slate-400 shrink-0">
+                    {String(idx + 1).padStart(2, '0')}
                   </span>
-                )}
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => setItems((prev) => prev.filter((i) => i.id !== item.id))}
-                    className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
+                  
+                  {/* Thumbnail / Media Preview */}
+                  <div className="w-16 h-16 rounded-xl bg-white overflow-hidden shrink-0 border border-slate-200 flex items-center justify-center shadow-xs relative">
+                    {item.status === 'UPLOADED' && item.url ? (
+                       item.mimeType.startsWith('video') ? (
+                         <video src={item.url} className="w-full h-full object-cover" />
+                       ) : (
+                         // eslint-disable-next-line @next/next/no-img-element
+                         <img src={item.url} alt="" className="w-full h-full object-cover" />
+                       )
+                    ) : item.status === 'UPLOADING' ? (
+                       <div className="flex flex-col items-center justify-center text-[#F16A21]">
+                         <Loader2 className="w-5 h-5 animate-spin" />
+                         <span className="text-[10px] font-bold mt-0.5">{item.progress}%</span>
+                       </div>
+                    ) : item.status === 'RETRYING' ? (
+                       <div className="flex flex-col items-center justify-center text-amber-600">
+                         <RotateCcw className="w-5 h-5 animate-spin" />
+                         <span className="text-[9px] font-bold mt-0.5">#{item.retryCount}</span>
+                       </div>
+                    ) : item.status === 'ERROR' ? (
+                       <AlertCircle className="w-6 h-6 text-red-500" />
+                    ) : (
+                      <Clock className="w-5 h-5 text-slate-300" />
+                    )}
+                  </div>
 
-            </div>
-          ))}
-        </div>
+                  {/* Metadata & Caption */}
+                  <div className="overflow-hidden flex-1">
+                    <div className="flex items-center gap-2 truncate">
+                      <p className="text-sm md:text-base font-bold text-slate-900 truncate">{item.name}</p>
+                      <span className="text-xs text-slate-400 font-semibold shrink-0">
+                        ({formatFileSize(item.size)})
+                      </span>
+                    </div>
+
+                    {/* Live Progress Bar for Uploading & Retrying */}
+                    {(item.status === 'UPLOADING' || item.status === 'RETRYING') && (
+                      <div className="w-full mt-2">
+                        <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+                          <div 
+                            className={`h-2 rounded-full transition-all duration-300 ${
+                              item.status === 'RETRYING' ? 'bg-amber-500' : 'bg-[#F16A21]'
+                            }`}
+                            style={{ width: `${item.progress}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Status Feedback & Error Banners */}
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      {item.status === 'QUEUED' && (
+                        <span className="text-[11px] font-bold text-slate-500 bg-slate-200/80 px-2 py-0.5 rounded-md">
+                          Waiting in Queue
+                        </span>
+                      )}
+                      {item.status === 'UPLOADING' && (
+                        <span className="text-[11px] font-bold text-blue-700 bg-blue-100/70 px-2 py-0.5 rounded-md">
+                          Uploading to R2 ({item.progress}%)
+                        </span>
+                      )}
+                      {item.status === 'RETRYING' && (
+                        <span className="text-[11px] font-bold text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-md">
+                          {item.errorMessage || `Retrying upload (${item.retryCount}/${MAX_RETRIES})...`}
+                        </span>
+                      )}
+                      {item.status === 'UPLOADED' && (
+                        <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-md flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3" /> R2 Uploaded
+                        </span>
+                      )}
+                      {item.status === 'ERROR' && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-bold text-red-700 bg-red-100/80 px-2 py-0.5 rounded-md">
+                            {item.errorMessage || 'Upload failed'}
+                          </span>
+                          <button
+                            onClick={() => handleManualRetry(item.id)}
+                            className="text-xs font-bold text-[#F16A21] hover:underline flex items-center gap-1"
+                          >
+                            <RotateCcw className="w-3 h-3" /> Retry
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    
+                    <input 
+                      type="text" 
+                      value={item.caption}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setItems(prev => prev.map(i => i.id === item.id ? { ...i, caption: val } : i));
+                      }}
+                      className="w-full text-xs md:text-sm mt-2 p-1 bg-transparent border-b border-slate-300 text-slate-800 focus:outline-none focus:border-[#F16A21]"
+                      placeholder="Caption..."
+                    />
+
+                    <div className="flex items-center gap-1.5 mt-2">
+                      {accounts.filter(a => item.selectedAccountIds.includes(a.id)).map(a => (
+                         <div key={a.id} className="relative group">
+                           <PlatformIcon platform={a.platform} size={16} className="w-4 h-4 rounded" />
+                         </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Schedule time controls & delete */}
+                <div className="flex flex-col items-start md:items-end justify-center gap-2 shrink-0 pt-3 md:pt-0 border-t md:border-t-0 border-slate-200">
+                  {scheduleGenerated ? (
+                    <div className="flex flex-col items-start md:items-end mb-1">
+                      <span className="text-sm font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                        {item.scheduledDate} at {item.scheduledTime}
+                      </span>
+                      <span className="text-[10px] text-slate-400 mt-1 font-semibold uppercase">{timezone}</span>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-1 rounded-lg mb-1 border border-amber-200">
+                      Needs Schedule Matrix
+                    </span>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => handleDeleteItem(item.id)}
+                      className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                      title="Remove item"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       </div>
     </AppLayout>
