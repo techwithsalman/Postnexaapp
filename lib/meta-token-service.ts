@@ -41,18 +41,24 @@ export function buildMetaGraphUrl(path: string) {
   return `${getMetaGraphBaseUrl()}${normalizedPath}`;
 }
 
-export function getConfiguredMetaRedirectUri() {
-  const appUrl = getBaseUrl();
+export function getConfiguredMetaRedirectUri(req?: any) {
+  const custom = process.env.META_REDIRECT_URI?.trim() || process.env.FACEBOOK_REDIRECT_URI?.trim();
+  if (custom) return custom;
+  const appUrl = getBaseUrl(req);
   return `${appUrl}${META_CALLBACK_PATH}`;
 }
 
-export function isMetaOAuthConfigured() {
-  return Boolean(
-    process.env.META_APP_ID?.trim() &&
-      process.env.META_APP_SECRET?.trim() &&
-      process.env.META_LOGIN_CONFIG_ID?.trim() &&
-      getConfiguredMetaRedirectUri()
-  );
+export function isMetaOAuthConfigured(req?: any) {
+  const appId =
+    process.env.META_APP_ID?.trim() ||
+    process.env.FACEBOOK_APP_ID?.trim() ||
+    process.env.INSTAGRAM_APP_ID?.trim();
+  const appSecret =
+    process.env.META_APP_SECRET?.trim() ||
+    process.env.FACEBOOK_APP_SECRET?.trim() ||
+    process.env.INSTAGRAM_APP_SECRET?.trim();
+
+  return Boolean(appId && appSecret && getConfiguredMetaRedirectUri(req));
 }
 
 export function sanitizeMetaErrorMessage(message?: string | null) {

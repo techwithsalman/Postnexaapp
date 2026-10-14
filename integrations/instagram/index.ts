@@ -84,7 +84,7 @@ export class InstagramAdapter implements ISocialPlatformAdapter {
         'pages_read_engagement',
         'business_management',
       ],
-      requiredCredentials: ['META_APP_ID', 'META_APP_SECRET', 'META_LOGIN_CONFIG_ID', 'META_REDIRECT_URI'],
+      requiredCredentials: ['META_APP_ID', 'META_APP_SECRET', 'META_REDIRECT_URI'],
       mediaRequirements: {
         supportedImageTypes: ['image/jpeg', 'image/png'],
         supportedVideoTypes: ['video/mp4', 'video/quicktime'],

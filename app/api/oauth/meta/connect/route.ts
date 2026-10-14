@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
       return redirectToAccounts(req, 'real_mode_disabled');
     }
 
-    const authorizationUrl = await createMetaAuthorizationUrl(session);
+    const authorizationUrl = await createMetaAuthorizationUrl(session, req);
     return NextResponse.redirect(authorizationUrl);
   } catch (error) {
     if (error instanceof MetaOAuthError) {

@@ -50,7 +50,7 @@ export class FacebookAdapter implements ISocialPlatformAdapter {
         'pages_show_list',
         'publish_video',
       ],
-      requiredCredentials: ['META_APP_ID', 'META_APP_SECRET', 'META_LOGIN_CONFIG_ID', 'META_REDIRECT_URI'],
+      requiredCredentials: ['META_APP_ID', 'META_APP_SECRET', 'META_REDIRECT_URI'],
       mediaRequirements: {
         supportedImageTypes: ['image/jpeg', 'image/png', 'image/webp'],
         supportedVideoTypes: ['video/mp4', 'video/quicktime'],
@@ -64,7 +64,9 @@ export class FacebookAdapter implements ISocialPlatformAdapter {
   }
 
   async connectAccount(authCode: string, redirectUri: string): Promise<AccountAuthResult> {
-    const isMock = process.env.MOCK_API_MODE === 'true' || !process.env.META_APP_ID;
+    const appId = process.env.META_APP_ID || process.env.FACEBOOK_APP_ID;
+    const appSecret = process.env.META_APP_SECRET || process.env.FACEBOOK_APP_SECRET;
+    const isMock = process.env.MOCK_API_MODE === 'true' || !appId;
 
     if (isMock || authCode.startsWith('mock_')) {
       const demo = DEMO_SOCIAL_ACCOUNT_BY_PLATFORM.FACEBOOK;
@@ -84,9 +86,9 @@ export class FacebookAdapter implements ISocialPlatformAdapter {
 
     // Legacy server-side exchange path. New connections use /api/oauth/meta/connect.
     const tokenResult = await postToMeta('/oauth/access_token', {
-      client_id: process.env.META_APP_ID || '',
+      client_id: appId || '',
       redirect_uri: redirectUri,
-      client_secret: process.env.META_APP_SECRET || '',
+      client_secret: appSecret || '',
       code: authCode,
     });
 
@@ -149,7 +151,9 @@ export class FacebookAdapter implements ISocialPlatformAdapter {
 
       // Diagnostic token check
       try {
-        const debugRes = await fetch(buildMetaGraphUrl('/debug_token') + `?input_token=${payload.accessToken}&access_token=${process.env.META_APP_ID}|${process.env.META_APP_SECRET}`).then(r => r.json());
+        const appId = process.env.META_APP_ID || process.env.FACEBOOK_APP_ID || '';
+        const appSecret = process.env.META_APP_SECRET || process.env.FACEBOOK_APP_SECRET || '';
+        const debugRes = await fetch(buildMetaGraphUrl('/debug_token') + `?input_token=${payload.accessToken}&access_token=${appId}|${appSecret}`).then(r => r.json());
         const tokenData = debugRes?.data || {};
         console.error(`TOKEN TYPE: ${tokenData.type || 'UNKNOWN'}`);
         console.error(`GRANTED SCOPES: ${(tokenData.scopes || []).join(', ')}`);

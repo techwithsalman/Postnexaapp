@@ -176,16 +176,33 @@ async function pruneExpiredMetaOAuthRows() {
   }
 }
 
-function getMetaConfig(requireSecret: boolean) {
-  const appId = process.env.META_APP_ID?.trim();
-  const appSecret = process.env.META_APP_SECRET?.trim();
-  const loginConfigId = process.env.META_LOGIN_CONFIG_ID?.trim();
-  const redirectUri = getConfiguredMetaRedirectUri();
+export function getMetaConfig(requireSecret: boolean, req?: any) {
+  const appId =
+    process.env.META_APP_ID?.trim() ||
+    process.env.FACEBOOK_APP_ID?.trim() ||
+    process.env.INSTAGRAM_APP_ID?.trim();
 
-  if (!appId || !loginConfigId || !redirectUri || (requireSecret && !appSecret)) {
+  const appSecret =
+    process.env.META_APP_SECRET?.trim() ||
+    process.env.FACEBOOK_APP_SECRET?.trim() ||
+    process.env.INSTAGRAM_APP_SECRET?.trim();
+
+  const loginConfigId =
+    process.env.META_LOGIN_CONFIG_ID?.trim() ||
+    process.env.FACEBOOK_LOGIN_CONFIG_ID?.trim() ||
+    '';
+
+  const redirectUri = getConfiguredMetaRedirectUri(req);
+
+  const scopes =
+    process.env.META_SCOPES?.trim() ||
+    process.env.FACEBOOK_SCOPES?.trim() ||
+    'pages_show_list,pages_read_engagement,pages_manage_posts,public_profile';
+
+  if (!appId || !redirectUri || (requireSecret && !appSecret)) {
     throw new MetaOAuthError(
       'META_CONFIG_MISSING',
-      'Meta OAuth is not configured. Fill META_APP_ID, META_APP_SECRET, META_LOGIN_CONFIG_ID, and META_REDIRECT_URI.',
+      'Meta OAuth is not configured. Missing Meta App ID or Secret in environment variables.',
       500
     );
   }
@@ -195,6 +212,7 @@ function getMetaConfig(requireSecret: boolean) {
     appSecret: appSecret || '',
     loginConfigId,
     redirectUri,
+    scopes,
   };
 }
 
@@ -282,10 +300,10 @@ function buildTokenScopeMetadata(input: {
   });
 }
 
-export async function createMetaAuthorizationUrl(session: SessionPayload) {
+export async function createMetaAuthorizationUrl(session: SessionPayload, req?: any) {
   await pruneExpiredMetaOAuthRows();
 
-  const config = getMetaConfig(false);
+  const config = getMetaConfig(false, req);
   const state = randomToken();
   const stateHash = hashToken(state);
 
@@ -304,10 +322,16 @@ export async function createMetaAuthorizationUrl(session: SessionPayload) {
   authUrl.searchParams.set('display', 'page');
   authUrl.searchParams.set('redirect_uri', config.redirectUri);
   authUrl.searchParams.set('response_type', 'code');
-  authUrl.searchParams.set('config_id', config.loginConfigId);
-  authUrl.searchParams.set('override_default_response_type', 'true');
-  authUrl.searchParams.set('auth_type', 'rerequest');
   authUrl.searchParams.set('state', state);
+
+  if (config.loginConfigId) {
+    authUrl.searchParams.set('config_id', config.loginConfigId);
+    authUrl.searchParams.set('override_default_response_type', 'true');
+  } else {
+    authUrl.searchParams.set('scope', config.scopes);
+  }
+
+  authUrl.searchParams.set('auth_type', 'rerequest');
 
   return authUrl.toString();
 }
@@ -529,6 +553,7 @@ export async function connectSelectedMetaAccounts(
 
   const entitlements = await getWorkspaceEntitlements(session.workspaceId);
   if (
+    newAccounts.length > 0 &&
     entitlements.limits.maxSocialAccounts !== null &&
     entitlements.usage.connectedAccounts + newAccounts.length > entitlements.limits.maxSocialAccounts
   ) {
@@ -541,34 +566,83 @@ export async function connectSelectedMetaAccounts(
 
   const connectedAccounts = [];
 
-  for (const account of newAccounts) {
-    const connectedAccount = await prisma.socialAccount.create({
-      data: {
+  for (const account of selectedAccounts) {
+    const existing = await prisma.socialAccount.findFirst({
+      where: {
         workspaceId: session.workspaceId,
         platform: account.platform,
         platformAccountId: account.platformAccountId,
-        name: account.name,
-        username: account.username,
-        profileImageUrl: account.profileImageUrl,
-        status: 'CONNECTED',
-        isMock: false,
-        token: {
-          create: {
+      },
+      include: { token: true },
+    });
+
+    if (existing) {
+      if (existing.token) {
+        await prisma.oAuthToken.update({
+          where: { socialAccountId: existing.id },
+          data: {
             accessToken: account.encryptedAccessToken,
-            refreshToken: null,
             scope: account.scope,
             expiresAt: account.expiresAt ? new Date(account.expiresAt) : null,
           },
-        },
-      },
-    });
+        });
+      } else {
+        await prisma.oAuthToken.create({
+          data: {
+            socialAccountId: existing.id,
+            accessToken: account.encryptedAccessToken,
+            scope: account.scope,
+            expiresAt: account.expiresAt ? new Date(account.expiresAt) : null,
+          },
+        });
+      }
 
-    connectedAccounts.push({
-      id: connectedAccount.id,
-      platform: connectedAccount.platform,
-      name: connectedAccount.name,
-      username: connectedAccount.username,
-    });
+      const updated = await prisma.socialAccount.update({
+        where: { id: existing.id },
+        data: {
+          name: account.name,
+          username: account.username,
+          profileImageUrl: account.profileImageUrl,
+          status: 'CONNECTED',
+          isMock: false,
+        },
+      });
+
+      connectedAccounts.push({
+        id: updated.id,
+        platform: updated.platform,
+        name: updated.name,
+        username: updated.username,
+      });
+    } else {
+      const connectedAccount = await prisma.socialAccount.create({
+        data: {
+          workspaceId: session.workspaceId,
+          platform: account.platform,
+          platformAccountId: account.platformAccountId,
+          name: account.name,
+          username: account.username,
+          profileImageUrl: account.profileImageUrl,
+          status: 'CONNECTED',
+          isMock: false,
+          token: {
+            create: {
+              accessToken: account.encryptedAccessToken,
+              refreshToken: null,
+              scope: account.scope,
+              expiresAt: account.expiresAt ? new Date(account.expiresAt) : null,
+            },
+          },
+        },
+      });
+
+      connectedAccounts.push({
+        id: connectedAccount.id,
+        platform: connectedAccount.platform,
+        name: connectedAccount.name,
+        username: connectedAccount.username,
+      });
+    }
   }
 
   await prisma.metaOAuthSelection.update({

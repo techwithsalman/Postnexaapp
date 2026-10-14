@@ -112,6 +112,16 @@ export default function MetaAccountSelectionPage() {
         throw new Error(data.error || 'Failed to connect selected Meta accounts.');
       }
 
+      if (typeof window !== 'undefined' && window.opener && !window.opener.closed) {
+        try {
+          window.opener.postMessage({ type: 'SOCIAL_ACCOUNT_CONNECTED' }, window.location.origin);
+          window.close();
+          return;
+        } catch {
+          // Fall through to router navigation
+        }
+      }
+
       router.push('/accounts?meta_connected=1');
       router.refresh();
     } catch (err: any) {
