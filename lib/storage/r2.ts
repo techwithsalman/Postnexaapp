@@ -309,6 +309,11 @@ export async function resolveMediaAccessUrl(mediaUrl: string, workspaceId?: stri
       }
     }
 
+    const wsIndex = objectKey.indexOf('workspaces/');
+    if (wsIndex !== -1) {
+      objectKey = objectKey.substring(wsIndex);
+    }
+
     if (workspaceId && !verifyR2ObjectWorkspaceOwnership(objectKey, workspaceId)) {
       throw new Error(`Unauthorized cross-client access to R2 media asset for workspace: ${workspaceId}`);
     }

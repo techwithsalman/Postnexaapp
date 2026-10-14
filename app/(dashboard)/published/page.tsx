@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { PlatformIcon } from '@/components/ui/PlatformIcons';
-import { MediaThumbnail } from '@/components/ui/MediaThumbnail';
+import { MediaThumbnail, isVideoMedia } from '@/components/ui/MediaThumbnail';
 import {
   CheckCircle2,
   Check,
@@ -17,6 +17,8 @@ import {
   Search,
   Filter,
   FileText,
+  Play,
+  X,
 } from 'lucide-react';
 
 interface PublishedPostItem {
@@ -52,6 +54,19 @@ export default function PublishedPostsPage() {
   const [loading, setLoading] = useState(true);
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [previewPost, setPreviewPost] = useState<PublishedPostItem | null>(null);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewPost(null);
+      }
+    };
+    if (previewPost) {
+      window.addEventListener('keydown', handleKeyDown);
+    }
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewPost]);
 
   useEffect(() => {
     async function loadPublished() {
@@ -175,18 +190,16 @@ export default function PublishedPostsPage() {
             >
               <div className="flex flex-col md:flex-row md:items-start justify-between gap-5 mb-5">
                 <div className="flex items-start gap-5 overflow-hidden">
-                  <div className="w-20 h-20 rounded-2xl bg-slate-50 overflow-hidden shrink-0 border border-slate-200 flex items-center justify-center shadow-xs">
-                    {post.mediaAsset?.thumbnailUrl || post.mediaAsset?.url ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={post.mediaAsset.thumbnailUrl || post.mediaAsset.url}
-                        alt=""
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <FileText className="w-8 h-8 text-slate-400" />
-                    )}
-                  </div>
+                  <MediaThumbnail
+                    mediaAsset={post.mediaAsset || null}
+                    className="w-20 h-20 rounded-2xl bg-slate-50 shrink-0 border border-slate-200 flex items-center justify-center shadow-xs cursor-pointer hover:border-slate-300"
+                    iconClassName="w-8 h-8 text-slate-400"
+                    onClick={() => {
+                      if (post.mediaAsset?.url || post.mediaAsset?.thumbnailUrl) {
+                        setPreviewPost(post);
+                      }
+                    }}
+                  />
 
                   <div>
                     <p className="text-base md:text-lg font-bold text-slate-900 leading-relaxed">
@@ -355,6 +368,88 @@ export default function PublishedPostsPage() {
         </div>
       )}
       </div>
+
+      {/* Video & Media Playable Preview Modal */}
+      {previewPost && previewPost.mediaAsset && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/75 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={() => setPreviewPost(null)}
+        >
+          <div
+            className="relative w-full max-w-3xl bg-slate-900 border border-slate-700/80 rounded-3xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-900/90">
+              <div className="flex items-center gap-3 overflow-hidden">
+                <div className="w-8 h-8 rounded-lg bg-[#F16A21]/15 border border-[#F16A21]/30 flex items-center justify-center text-[#F16A21] shrink-0">
+                  {isVideoMedia(previewPost.mediaAsset) ? (
+                    <Play className="w-4 h-4 fill-[#F16A21]" />
+                  ) : (
+                    <FileText className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="truncate">
+                  <h3 className="text-sm font-bold text-white truncate">
+                    {isVideoMedia(previewPost.mediaAsset) ? 'Video Preview' : 'Media Preview'}
+                  </h3>
+                  <p className="text-xs text-slate-400 truncate">
+                    {previewPost.masterCaption || 'Published Media'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewPost(null)}
+                className="p-2 rounded-xl text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 transition-colors"
+                title="Close preview"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Media Content */}
+            <div className="p-4 md:p-6 flex items-center justify-center bg-black/70 overflow-hidden">
+              {isVideoMedia(previewPost.mediaAsset) ? (
+                <video
+                  src={previewPost.mediaAsset.url || undefined}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="max-h-[65vh] w-auto max-w-full rounded-xl shadow-lg bg-black"
+                >
+                  Your browser does not support the video tag.
+                </video>
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={previewPost.mediaAsset.thumbnailUrl || previewPost.mediaAsset.url}
+                  alt=""
+                  className="max-h-[65vh] w-auto max-w-full object-contain rounded-xl shadow-lg"
+                />
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-6 py-3.5 bg-slate-900/95 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
+              <span className="font-mono">
+                {previewPost.mediaAsset.mimeType || (isVideoMedia(previewPost.mediaAsset) ? 'video/mp4' : 'image/jpeg')}
+              </span>
+              {previewPost.mediaAsset.url && (
+                <a
+                  href={previewPost.mediaAsset.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[#F16A21] hover:underline flex items-center gap-1 font-semibold"
+                >
+                  <span>Open raw media</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </AppLayout>
   );
 }

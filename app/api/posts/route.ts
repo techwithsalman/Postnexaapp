@@ -110,10 +110,20 @@ export async function GET(req: NextRequest) {
           if (resolvedThumbnailUrl) {
             resolvedThumbnailUrl = await resolveMediaAccessUrl(resolvedThumbnailUrl, session.workspaceId);
           }
+          let mimeType = p.mediaAsset.mimeType;
+          if (!mimeType) {
+            const lower = (p.mediaAsset.url || p.mediaAsset.filename || '').toLowerCase();
+            if (lower.includes('.mp4') || lower.includes('.mov') || lower.includes('.webm')) {
+              mimeType = 'video/mp4';
+            } else if (lower.includes('.jpg') || lower.includes('.jpeg') || lower.includes('.png') || lower.includes('.webp')) {
+              mimeType = 'image/jpeg';
+            }
+          }
           resolvedMediaAsset = {
             ...p.mediaAsset,
             url: resolvedUrl || '',
             thumbnailUrl: resolvedThumbnailUrl || null,
+            mimeType: mimeType || p.mediaAsset.mimeType,
           };
         }
 
