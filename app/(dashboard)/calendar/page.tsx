@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { PlatformIcon } from '@/components/ui/PlatformIcons';
+import { MediaThumbnail } from '@/components/ui/MediaThumbnail';
+import { getStatusColorClasses } from '@/lib/post-status';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -91,24 +93,70 @@ export default function CalendarPage() {
   const [platformFilter, setPlatformFilter] = useState('ALL');
   const [accountFilter, setAccountFilter] = useState('ALL');
 
-  useEffect(() => {
-    async function loadPosts() {
-      try {
+  const isFetchingRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const fetchCalendarPosts = useCallback(async (isInitial = false) => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+
+    try {
+      if (isInitial) {
         setLoading(true);
-        // Fetch up to 300 to populate the calendar
-        const res = await fetch('/api/posts?limit=300');
-        if (res.ok) {
-          const data = await res.json();
-          setPosts(data.posts || []);
-        }
-      } catch (error) {
-        console.error('Failed to load posts', error);
-      } finally {
+      }
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const res = await fetch(`/api/posts?limit=300&_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
+        signal: controller.signal,
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const freshPosts: PostItem[] = data.posts || [];
+        setPosts(freshPosts);
+
+        // Update the post details modal automatically if it is currently open
+        setSelectedPost((prev) => {
+          if (!prev) return null;
+          const updated = freshPosts.find((p) => p.id === prev.id);
+          return updated || prev;
+        });
+      }
+    } catch (error: any) {
+      if (error?.name !== 'AbortError') {
+        console.error('[Calendar Refresh] Error fetching fresh posts:', error);
+      }
+    } finally {
+      isFetchingRef.current = false;
+      if (isInitial) {
         setLoading(false);
       }
     }
-    loadPosts();
   }, []);
+
+  useEffect(() => {
+    // Initial fetch on mount
+    fetchCalendarPosts(true);
+
+    // Refresh calendar post statuses every 15 seconds while page is open
+    const intervalId = setInterval(() => {
+      fetchCalendarPosts(false);
+    }, 15000);
+
+    return () => {
+      clearInterval(intervalId);
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, [fetchCalendarPosts]);
 
   const getPostTimezone = (post: PostItem) => post.timezone || WORKSPACE_TIMEZONE;
 
@@ -199,13 +247,12 @@ export default function CalendarPage() {
   const selectedDatePosts = postsByDate[selectedDateKey] || [];
 
   const renderStatusBadge = (status: string) => {
-    const s = status.toUpperCase();
-    if (s === 'SCHEDULED') return <span className="px-1.5 py-0.5 text-[9px] uppercase font-bold rounded bg-blue-500/10 text-blue-400 border border-blue-500/20">Scheduled</span>;
-    if (s === 'PUBLISHED') return <span className="px-1.5 py-0.5 text-[9px] uppercase font-bold rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Published</span>;
-    if (s === 'FAILED') return <span className="px-1.5 py-0.5 text-[9px] uppercase font-bold rounded bg-red-500/10 text-red-400 border border-red-500/20">Failed</span>;
-    if (s === 'PROCESSING' || s === 'QUEUED') return <span className="px-1.5 py-0.5 text-[9px] uppercase font-bold rounded bg-amber-500/10 text-amber-400 border border-amber-500/20">Processing</span>;
-    if (s === 'CANCELLED') return <span className="px-1.5 py-0.5 text-[9px] uppercase font-bold rounded bg-neutral-500/10 text-neutral-400 border border-neutral-500/20">Cancelled</span>;
-    return <span className="px-1.5 py-0.5 text-[9px] uppercase font-bold rounded bg-neutral-500/10 text-neutral-400 border border-neutral-500/20">{s}</span>;
+    const conf = getStatusColorClasses(status);
+    return (
+      <span className={`px-2 py-0.5 text-[9px] uppercase font-bold rounded-md ${conf.badge}`}>
+        {conf.label}
+      </span>
+    );
   };
 
   return (
@@ -403,11 +450,10 @@ export default function CalendarPage() {
                           <span className="text-[10px] text-slate-700 font-medium truncate flex-1">
                             {post.scheduledFor ? formatTimeInTimeZone(post.scheduledFor, getPostTimezone(post)) : 'Draft'}
                           </span>
-                          <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            post.status.toUpperCase() === 'PUBLISHED' ? 'bg-emerald-500' :
-                            post.status.toUpperCase() === 'SCHEDULED' ? 'bg-amber-500' :
-                            post.status.toUpperCase() === 'FAILED' ? 'bg-red-500' : 'bg-slate-400'
-                          }`} />
+                          <div
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${getStatusColorClasses(post.status).dot}`}
+                            title={`Status: ${getStatusColorClasses(post.status).label}`}
+                          />
                         </div>
                        )
                     })}
@@ -456,13 +502,11 @@ export default function CalendarPage() {
                   >
                     <div className="flex items-center gap-4 min-w-0">
                       <div className="w-12 h-12 rounded-xl overflow-hidden shrink-0 bg-white border border-slate-200 flex flex-col items-center justify-center">
-                        {displayImageUrl ? (
-                          <img src={displayImageUrl} alt="" className="w-full h-full object-cover" />
-                        ) : isVideo ? (
-                          <Play className="w-5 h-5 text-slate-400" />
-                        ) : (
-                          <FileText className="w-5 h-5 text-slate-400" />
-                        )}
+                        <MediaThumbnail
+                          mediaAsset={post.mediaAsset || null}
+                          className="w-full h-full object-cover"
+                          iconClassName="w-5 h-5 text-slate-400"
+                        />
                       </div>
                       
                       <div className="min-w-0">
@@ -523,20 +567,11 @@ export default function CalendarPage() {
               {/* Media Thumbnail */}
               {selectedPost.mediaAsset && (
                 <div className="w-full aspect-video rounded-2xl bg-slate-50 overflow-hidden border border-slate-200 flex items-center justify-center relative">
-                  {(selectedPost.mediaAsset.thumbnailUrl || (selectedPost.mediaAsset.url && !selectedPost.mediaAsset.mimeType?.startsWith('video/'))) ? (
-                    <img 
-                      src={selectedPost.mediaAsset.thumbnailUrl || selectedPost.mediaAsset.url} 
-                      className="w-full h-full object-cover" 
-                      alt="" 
-                    />
-                  ) : selectedPost.mediaAsset.mimeType?.startsWith('video/') ? (
-                    <div className="flex flex-col items-center text-slate-400">
-                      <Play className="w-12 h-12 mb-2" />
-                      <span className="text-xs font-bold uppercase text-slate-600">Video Ready</span>
-                    </div>
-                  ) : (
-                    <FileText className="w-12 h-12 text-slate-400" />
-                  )}
+                  <MediaThumbnail
+                    mediaAsset={selectedPost.mediaAsset}
+                    className="w-full h-full object-cover"
+                    iconClassName="w-12 h-12 text-slate-400"
+                  />
                 </div>
               )}
 
@@ -620,14 +655,21 @@ export default function CalendarPage() {
               >
                 Close
               </button>
-              {selectedPost.status.toUpperCase() === 'SCHEDULED' && (
+              {selectedPost.status.toUpperCase() === 'SCHEDULED' ? (
                 <Link
                   href="/scheduled"
                   className="px-5 py-2.5 text-sm font-bold text-white bg-[#F16A21] hover:bg-[#D95610] rounded-xl shadow-xs transition-colors"
                 >
                   Manage in Queue
                 </Link>
-              )}
+              ) : selectedPost.status.toUpperCase() === 'PUBLISHED' ? (
+                <Link
+                  href="/published"
+                  className="px-5 py-2.5 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-xs transition-colors"
+                >
+                  View in History
+                </Link>
+              ) : null}
             </div>
           </div>
         </div>

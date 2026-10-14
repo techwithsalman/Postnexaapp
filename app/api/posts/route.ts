@@ -186,7 +186,15 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({ posts: resolvedPosts });
+    return NextResponse.json(
+      { posts: resolvedPosts },
+      {
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+          Pragma: 'no-cache',
+        },
+      }
+    );
   } catch (error: any) {
     console.error('Fetch posts error:', error);
     return NextResponse.json({ error: error.message || 'Failed to fetch posts' }, { status: 500 });
