@@ -259,7 +259,9 @@ export class PublishingEngine {
               where: { id: pPost.contentPostId },
               data: {
                 status: finalStatus,
-                publishedAt: finalStatus === 'PUBLISHED' ? new Date() : pPost.contentPost.publishedAt,
+                publishedAt: (finalStatus === 'PUBLISHED' || publishedCount > 0 || inboxDraftCount > 0)
+                  ? (pPost.contentPost.publishedAt || new Date())
+                  : pPost.contentPost.publishedAt,
               },
             });
             console.log(`[RECONCILE] Parent ContentPost ${pPost.contentPostId} updated to ${finalStatus}`);
@@ -687,11 +689,16 @@ export class PublishingEngine {
       finalStatus = 'PARTIALLY_FAILED';
     }
 
+    const isNowPublishedOrPartial = finalStatus === 'PUBLISHED' || successCount > 0 || inboxDraftCount > 0;
+    const resolvedPublishedAt = isNowPublishedOrPartial
+      ? (post.publishedAt || new Date())
+      : post.publishedAt;
+
     await prisma.contentPost.update({
       where: { id: contentPostId },
       data: {
         status: finalStatus,
-        publishedAt: finalStatus === 'PUBLISHED' ? new Date() : null,
+        publishedAt: resolvedPublishedAt,
       },
     });
 

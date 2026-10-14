@@ -23,6 +23,8 @@ interface PublishedPostItem {
   id: string;
   masterCaption: string;
   publishedAt: string | null;
+  createdAt?: string | null;
+  scheduledFor?: string | null;
   status: string;
   mediaAsset?: {
     url: string;
@@ -101,16 +103,22 @@ export default function PublishedPostsPage() {
     setTimeout(() => setCopiedId(null), 2500);
   };
 
-  const filteredPosts = posts.filter((post) => {
-    if (filterStatus !== 'ALL' && post.status !== filterStatus) return false;
-    if (
-      searchQuery &&
-      !post.masterCaption.toLowerCase().includes(searchQuery.toLowerCase())
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const filteredPosts = posts
+    .filter((post) => {
+      if (filterStatus !== 'ALL' && post.status !== filterStatus) return false;
+      if (
+        searchQuery &&
+        !post.masterCaption.toLowerCase().includes(searchQuery.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const timeA = (a.publishedAt ? new Date(a.publishedAt).getTime() : 0) || (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+      const timeB = (b.publishedAt ? new Date(b.publishedAt).getTime() : 0) || (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+      return timeB - timeA;
+    });
 
   return (
     <AppLayout title="Published Posts History">
@@ -187,8 +195,8 @@ export default function PublishedPostsPage() {
                     <div className="flex items-center gap-3 mt-3 text-xs md:text-sm text-slate-500">
                       <span className="flex items-center gap-1.5 font-medium">
                         <Calendar className="w-4 h-4 text-[#F16A21]" />
-                        {post.publishedAt
-                          ? new Date(post.publishedAt).toLocaleString([], {
+                        {post.publishedAt || post.createdAt
+                          ? new Date(post.publishedAt || post.createdAt!).toLocaleString([], {
                               month: 'short',
                               day: 'numeric',
                               year: 'numeric',

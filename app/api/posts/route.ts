@@ -52,6 +52,20 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    if (status === 'PUBLISHED' || status === 'HISTORY') {
+      try {
+        await prisma.$executeRaw`
+          UPDATE "ContentPost"
+          SET "publishedAt" = COALESCE("scheduledFor", "createdAt")
+          WHERE "workspaceId" = ${session.workspaceId}
+            AND "status" IN ('PUBLISHED', 'PARTIALLY_FAILED', 'INBOX_DRAFT')
+            AND "publishedAt" IS NULL
+        `;
+      } catch {
+        // Non-blocking fallback if raw query cannot execute
+      }
+    }
+
     const posts = await prisma.contentPost.findMany({
       where: whereClause,
       include: {
@@ -77,7 +91,6 @@ export async function GET(req: NextRequest) {
         : (status === 'PUBLISHED' || status === 'HISTORY')
           ? [
               { publishedAt: { sort: 'desc', nulls: 'last' } },
-              { scheduledFor: { sort: 'desc', nulls: 'last' } },
               { createdAt: 'desc' }
             ]
           : { createdAt: 'desc' },
@@ -152,6 +165,16 @@ export async function GET(req: NextRequest) {
         };
       })
     );
+
+    // For published history or published status, sort by publication timestamp descending (newest first).
+    // If publishedAt is unavailable (e.g. on partially published posts), fallback to createdAt.
+    if (status === 'PUBLISHED' || status === 'HISTORY') {
+      resolvedPosts.sort((a, b) => {
+        const timeA = (a.publishedAt ? new Date(a.publishedAt).getTime() : 0) || (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+        const timeB = (b.publishedAt ? new Date(b.publishedAt).getTime() : 0) || (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+        return timeB - timeA;
+      });
+    }
 
     return NextResponse.json({ posts: resolvedPosts });
   } catch (error: any) {
