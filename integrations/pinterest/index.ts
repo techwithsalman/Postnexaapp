@@ -83,6 +83,23 @@ export class PinterestAdapter implements ISocialPlatformAdapter {
   }
 
   async publishPost(payload: PublishPayload): Promise<PublishResult> {
+    if (
+      payload.isMock ||
+      payload.accessToken.startsWith('mock_') ||
+      process.env.MOCK_API_MODE === 'true' ||
+      process.env.DISABLE_REAL_PUBLISHING === 'true' ||
+      process.env.STAGING_MODE === 'true'
+    ) {
+      const mockId = `pin_${Date.now()}`;
+      return {
+        success: true,
+        externalPostId: mockId,
+        externalPostUrl: `https://www.pinterest.com/pin/${mockId}/`,
+        isMockSimulation: true,
+        publishedAt: new Date(),
+      };
+    }
+
     if (!payload.metadata?.boardName) {
       return {
         success: false,

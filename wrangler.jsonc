@@ -10,11 +10,12 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
-  "triggers": {
-    "crons": [
-      "* * * * *"
-    ]
-  },
+  // Triggers disabled for staging safety (uncomment when scheduled publishing verification is needed):
+  // "triggers": {
+  //   "crons": [
+  //     "* * * * *"
+  //   ]
+  // },
   "vars": {
     "NODE_ENV": "production",
     "NEXT_PUBLIC_APP_ENV": "staging",

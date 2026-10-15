@@ -44,7 +44,13 @@ if (process.env.NODE_ENV !== 'production') {
   global.prisma = prisma;
 }
 
-if (process.env.NODE_ENV !== 'production' && process.env.NEXT_RUNTIME !== 'edge' && typeof (globalThis as any).WebSocketPair === 'undefined') {
+if (
+  process.env.NODE_ENV === 'development' &&
+  process.env.RUN_DB_DIAGNOSTICS === 'true' &&
+  Boolean(process.env.DATABASE_URL) &&
+  process.env.NEXT_RUNTIME !== 'edge' &&
+  typeof (globalThis as any).WebSocketPair === 'undefined'
+) {
   prisma.socialAccount
     .findFirst({
       where: { platform: 'TIKTOK', status: 'CONNECTED' },

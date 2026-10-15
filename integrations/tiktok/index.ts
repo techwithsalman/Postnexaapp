@@ -166,7 +166,13 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
   }
 
   async publishPost(payload: PublishPayload): Promise<PublishResult> {
-    if (payload.isMock || payload.accessToken.startsWith('mock_') || process.env.MOCK_API_MODE === 'true') {
+    if (
+      payload.isMock ||
+      payload.accessToken.startsWith('mock_') ||
+      process.env.MOCK_API_MODE === 'true' ||
+      process.env.DISABLE_REAL_PUBLISHING === 'true' ||
+      process.env.STAGING_MODE === 'true'
+    ) {
       const mockId = `tt_v_${Date.now()}`;
       return {
         success: true,

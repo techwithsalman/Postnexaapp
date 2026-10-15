@@ -461,7 +461,7 @@ export class PublishingEngine {
           process.env.STAGING_MODE === 'true';
 
         let result;
-        if (isStagingGuard && !pPost.socialAccount.isMock) {
+        if (isStagingGuard) {
           console.log(`[STAGING GUARD] Real publishing to ${pPost.platform} intercepted and safely simulated.`);
           result = {
             success: true,
