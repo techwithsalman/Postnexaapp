@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
-import { uploadMediaAsset } from '@/lib/storage/r2';
+import { uploadMediaAsset, resolveMimeType } from '@/lib/storage/r2';
 import prisma from '@/lib/prisma';
 import { EntitlementError, assertCanUploadFile, recordUploadedBytes } from '@/lib/billing';
 
@@ -9,8 +9,10 @@ const ALLOWED_MIME_TYPES = [
   'image/jpg',
   'image/png',
   'image/webp',
+  'image/gif',
   'video/mp4',
   'video/quicktime',
+  'video/webm',
 ];
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
@@ -29,10 +31,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No file uploaded.' }, { status: 400 });
     }
 
-    if (!ALLOWED_MIME_TYPES.includes(file.type)) {
+    const normalizedMimeType = resolveMimeType(file.name, file.type);
+
+    if (!ALLOWED_MIME_TYPES.includes(normalizedMimeType)) {
       return NextResponse.json(
         {
-          error: `Invalid file type (${file.type}). Supported formats: JPG, PNG, WEBP, MP4, MOV.`,
+          error: `Invalid file type (${file.type || normalizedMimeType}). Supported formats: JPG, PNG, WEBP, GIF, MP4, MOV, WEBM.`,
         },
         { status: 400 }
       );
@@ -51,7 +55,7 @@ export async function POST(req: NextRequest) {
     const buffer = Buffer.from(bytes);
 
     // Upload file to Cloudflare R2 storage (tenant-scoped)
-    const stored = await uploadMediaAsset(session.workspaceId, file.name, buffer, file.type);
+    const stored = await uploadMediaAsset(session.workspaceId, file.name, buffer, normalizedMimeType);
 
     if (!stored || (!stored.url && !stored.key)) {
       return NextResponse.json({ error: 'Failed to upload media asset to Cloudflare R2.' }, { status: 500 });
@@ -63,7 +67,7 @@ export async function POST(req: NextRequest) {
         workspaceId: session.workspaceId,
         filename: stored.key,
         originalName: file.name,
-        mimeType: file.type,
+        mimeType: normalizedMimeType,
         size: file.size,
         url: stored.key || stored.url,
         thumbnailUrl: stored.url,

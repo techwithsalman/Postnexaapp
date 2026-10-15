@@ -18,19 +18,40 @@ export interface StorageUploadResult {
   storageProvider: 'R2' | 'LOCAL';
 }
 
+function sanitizeEnv(val: string | undefined): string {
+  if (!val) return '';
+  return val.trim().replace(/^["']|["']$/g, '').replace(/\r/g, '');
+}
+
+export function getR2AccountId(): string {
+  return sanitizeEnv(process.env.R2_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID);
+}
+
+export function getR2AccessKeyId(): string {
+  return sanitizeEnv(process.env.R2_ACCESS_KEY_ID || process.env.CLOUDFLARE_R2_ACCESS_KEY_ID || process.env.R2_ACCESS_KEY);
+}
+
+export function getR2SecretAccessKey(): string {
+  return sanitizeEnv(process.env.R2_SECRET_ACCESS_KEY || process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY || process.env.R2_SECRET_KEY);
+}
+
+export function getR2BucketName(): string {
+  return sanitizeEnv(process.env.R2_BUCKET_NAME || process.env.CLOUDFLARE_R2_BUCKET || process.env.R2_BUCKET || 'postnexa-media');
+}
+
 export function isR2Configured(): boolean {
   return Boolean(
-    process.env.R2_ACCOUNT_ID &&
-      process.env.R2_ACCESS_KEY_ID &&
-      process.env.R2_SECRET_ACCESS_KEY &&
-      process.env.R2_BUCKET_NAME
+    getR2AccountId() &&
+    getR2AccessKeyId() &&
+    getR2SecretAccessKey() &&
+    getR2BucketName()
   );
 }
 
 export function getR2Client(): S3Client {
-  const accountId = process.env.R2_ACCOUNT_ID || '';
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID || '';
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY || '';
+  const accountId = getR2AccountId();
+  const accessKeyId = getR2AccessKeyId();
+  const secretAccessKey = getR2SecretAccessKey();
 
   return new S3Client({
     region: 'auto',
@@ -42,6 +63,34 @@ export function getR2Client(): S3Client {
   });
 }
 
+export function resolveMimeType(fileName: string, mimeType?: string): string {
+  if (mimeType && mimeType !== 'application/octet-stream' && mimeType !== '') {
+    const clean = mimeType.split(';')[0].trim().toLowerCase();
+    if (clean) return clean;
+  }
+  const ext = fileName.split('.').pop()?.toLowerCase();
+  switch (ext) {
+    case 'mp4':
+    case 'm4v':
+      return 'video/mp4';
+    case 'mov':
+      return 'video/quicktime';
+    case 'webm':
+      return 'video/webm';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    default:
+      return mimeType || 'application/octet-stream';
+  }
+}
+
 export function sanitizeFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_');
 }
@@ -49,6 +98,54 @@ export function sanitizeFileName(name: string): string {
 export function buildR2ObjectKey(workspaceId: string, fileName: string): string {
   const cleanName = sanitizeFileName(fileName);
   return `workspaces/${workspaceId}/videos/${Date.now()}_${cleanName}`;
+}
+
+let r2CorsSyncAttempted = false;
+
+/**
+ * Programmatically synchronize Cloudflare R2 bucket CORS configuration
+ */
+export async function syncR2BucketCors(origin?: string): Promise<{ success: boolean; origins?: string[]; error?: string }> {
+  if (!isR2Configured()) {
+    return { success: false, error: 'Cloudflare R2 is not configured in environment variables.' };
+  }
+
+  const client = getR2Client();
+  const bucketName = getR2BucketName();
+
+  const allowedOrigins = Array.from(new Set([
+    '*',
+    'https://app.postnexa.world',
+    'https://postnexaapp.netlify.app',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    origin || '',
+  ])).filter(Boolean);
+
+  try {
+    const { PutBucketCorsCommand } = await import('@aws-sdk/client-s3');
+    const command = new PutBucketCorsCommand({
+      Bucket: bucketName,
+      CORSConfiguration: {
+        CORSRules: [
+          {
+            AllowedHeaders: ['*'],
+            AllowedMethods: ['GET', 'PUT', 'HEAD', 'POST', 'DELETE'],
+            AllowedOrigins: allowedOrigins,
+            ExposeHeaders: ['ETag', 'Content-Range', 'Content-Length'],
+            MaxAgeSeconds: 3600,
+          },
+        ],
+      },
+    });
+
+    await client.send(command);
+    console.log('[R2 Storage] Successfully updated R2 bucket CORS configuration for origins:', allowedOrigins);
+    return { success: true, origins: allowedOrigins };
+  } catch (err: any) {
+    console.warn('[R2 Storage Warning] Failed to update R2 CORS via API (token may require Admin permissions):', err?.message);
+    return { success: false, error: err?.message };
+  }
 }
 
 /**
@@ -59,24 +156,31 @@ export async function getPresignedUploadUrl(
   fileName: string,
   mimeType: string,
   expiresInSeconds = 900
-): Promise<{ uploadUrl: string; objectKey: string }> {
+): Promise<{ uploadUrl: string; objectKey: string; mimeType: string }> {
   if (!isR2Configured()) {
     throw new Error('Cloudflare R2 is not configured in environment variables.');
   }
 
+  // Attempt auto-sync of CORS once per server instance if R2 is configured
+  if (!r2CorsSyncAttempted) {
+    r2CorsSyncAttempted = true;
+    syncR2BucketCors().catch(() => {});
+  }
+
   const client = getR2Client();
-  const bucketName = process.env.R2_BUCKET_NAME!;
+  const bucketName = getR2BucketName();
   const objectKey = buildR2ObjectKey(workspaceId, fileName);
+  const normalizedMime = resolveMimeType(fileName, mimeType);
 
   const command = new PutObjectCommand({
     Bucket: bucketName,
     Key: objectKey,
-    ContentType: mimeType,
+    ContentType: normalizedMime,
   });
 
   const uploadUrl = await getSignedUrl(client, command, { expiresIn: expiresInSeconds });
 
-  return { uploadUrl, objectKey };
+  return { uploadUrl, objectKey, mimeType: normalizedMime };
 }
 
 /**
@@ -342,15 +446,16 @@ export async function uploadMediaAsset(
   if (isR2) {
     try {
       const client = getR2Client();
-      const bucketName = process.env.R2_BUCKET_NAME!;
+      const bucketName = getR2BucketName();
       const objectKey = buildR2ObjectKey(workspaceId, fileName);
+      const normalizedMime = resolveMimeType(fileName, mimeType);
 
       await client.send(
         new PutObjectCommand({
           Bucket: bucketName,
           Key: objectKey,
           Body: buffer,
-          ContentType: mimeType,
+          ContentType: normalizedMime,
         })
       );
 

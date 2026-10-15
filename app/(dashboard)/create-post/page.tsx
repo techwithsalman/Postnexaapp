@@ -691,67 +691,110 @@ export default function CreatePostPage() {
 
     setUploading(true);
     setErrorMessage('');
+    setErrorSource('');
 
     try {
-      let data;
+      let data: any = null;
+      let uploadSucceeded = false;
 
-      // 1. Get presigned URL
-      const presignedRes = await fetchWithDiagnostics('MEDIA_PRESIGN', '/api/upload/presigned', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename: file.name, mimeType: file.type, size: file.size })
-      });
+      // Detect MIME type with fallback to extension
+      const detectedMime = (() => {
+        if (file.type && file.type !== 'application/octet-stream') return file.type;
+        const ext = file.name.split('.').pop()?.toLowerCase();
+        if (ext === 'mp4' || ext === 'm4v') return 'video/mp4';
+        if (ext === 'mov') return 'video/quicktime';
+        if (ext === 'webm') return 'video/webm';
+        if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+        if (ext === 'png') return 'image/png';
+        if (ext === 'webp') return 'image/webp';
+        if (ext === 'gif') return 'image/gif';
+        return file.type || 'application/octet-stream';
+      })();
 
-      const presignedData = await presignedRes.json().catch(() => null);
+      // 1. Attempt direct browser-to-R2 upload via Presigned URL (faster, offloads server bandwidth)
+      try {
+        const presignedRes = await fetchWithDiagnostics('MEDIA_PRESIGN', '/api/upload/presigned', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: file.name, mimeType: detectedMime, size: file.size })
+        });
 
-      if (!presignedRes.ok || !presignedData?.uploadUrl) {
-        throw new Error(presignedData?.error || 'Could not initialize media upload.');
+        const presignedData = await presignedRes.json().catch(() => null);
+
+        if (presignedRes.ok && presignedData?.uploadUrl && presignedData?.objectKey) {
+          const targetMime = presignedData.mimeType || detectedMime;
+
+          const r2Res = await fetchWithDiagnostics('MEDIA_DIRECT_UPLOAD', presignedData.uploadUrl, {
+            method: 'PUT',
+            body: file,
+            headers: { 'Content-Type': targetMime }
+          });
+
+          if (r2Res.ok) {
+            // Finalize upload and save MediaAsset
+            const finalizeRes = await fetchWithDiagnostics('MEDIA_FINALIZE', '/api/upload/finalize', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                objectKey: presignedData.objectKey,
+                filename: file.name,
+                mimeType: targetMime,
+                size: file.size
+              })
+            });
+
+            const finalizeData = await finalizeRes.json().catch(() => null);
+            if (finalizeRes.ok && finalizeData?.media) {
+              data = finalizeData;
+              uploadSucceeded = true;
+            }
+          } else {
+            console.warn('[Direct R2 Upload] Direct PUT returned status', r2Res.status, '- attempting server-side fallback.');
+          }
+        }
+      } catch (directErr: any) {
+        console.warn('[Direct R2 Upload] Direct browser upload bypassed or blocked (CORS/Network):', directErr?.message || directErr);
       }
 
-      // 2. Upload directly to R2
-      const r2Res = await fetchWithDiagnostics('MEDIA_DIRECT_UPLOAD', presignedData.uploadUrl, {
-        method: 'PUT',
-        body: file,
-        headers: { 'Content-Type': file.type }
-      });
+      // 2. Resilient server-side R2 upload fallback via /api/upload
+      // Proxies through the backend, completely immune to browser CORS restrictions
+      if (!uploadSucceeded) {
+        console.log('[Media Upload Fallback] Performing resilient server-side R2 upload via /api/upload...');
+        const formData = new FormData();
+        formData.append('file', file);
 
-      if (!r2Res.ok) {
-        throw new Error('Upload failed. Please try again.');
+        const serverRes = await fetchWithDiagnostics('MEDIA_SERVER_UPLOAD', '/api/upload', {
+          method: 'POST',
+          body: formData,
+        });
+
+        const serverData = await serverRes.json().catch(() => null);
+
+        if (!serverRes.ok || !serverData?.media) {
+          throw new Error(serverData?.error || 'Failed to upload media. Please try again.');
+        }
+
+        data = serverData;
+        uploadSucceeded = true;
       }
 
-      // 3. Finalize upload and save MediaAsset
-      const finalizeRes = await fetchWithDiagnostics('MEDIA_FINALIZE', '/api/upload/finalize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          objectKey: presignedData.objectKey,
-          filename: file.name,
-          mimeType: file.type,
-          size: file.size
-        })
-      });
-
-      data = await finalizeRes.json().catch(() => null);
-
-      if (!finalizeRes.ok || !data) {
-        throw new Error(data?.error || 'Failed to finalize upload');
+      if (data?.media) {
+        setMediaFile({
+          id: data.media.id,
+          url: data.media.url,
+          mimeType: data.media.mimeType,
+          name: data.media.originalName || data.media.filename || file.name,
+          size: data.media.size || file.size,
+        });
+        setErrorMessage('');
+        setErrorSource('');
+      } else {
+        throw new Error('Media upload completed but no asset record was returned.');
       }
-
-      setMediaFile({
-        id: data.media.id,
-        url: data.media.url,
-        mimeType: data.media.mimeType,
-        name: data.media.fileName,
-        size: data.media.size,
-      });
     } catch (err: any) {
       console.error('Upload error:', err);
-      let errMsg = err.message || 'Failed to upload media';
-      if (errMsg === 'Failed to fetch') {
-        errMsg = 'Media upload failed. Please try again.';
-        console.error('[CORS/Network Error] Direct media upload blocked by storage CORS policy.');
-      }
-      setDiagnosticError(errMsg, 'MEDIA_DIRECT_UPLOAD');
+      const errMsg = err.message || 'Media upload failed. Please try again.';
+      setDiagnosticError(errMsg, 'MEDIA_UPLOAD');
     } finally {
       setUploading(false);
     }
@@ -1274,7 +1317,7 @@ export default function CreatePostPage() {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime"
+                  accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm"
                   onChange={(e) => {
                     if (e.target.files?.[0]) handleFileUpload(e.target.files[0]);
                   }}
@@ -1351,7 +1394,7 @@ export default function CreatePostPage() {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime"
+                    accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm"
                     onChange={(e) => {
                       if (e.target.files?.[0]) handleFileUpload(e.target.files[0]);
                     }}

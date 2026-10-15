@@ -32,11 +32,13 @@ async function updateCors() {
         AllowedHeaders: ['*'],
         AllowedMethods: ['GET', 'PUT', 'HEAD', 'POST', 'DELETE'],
         AllowedOrigins: [
+          '*',
+          'https://app.postnexa.world',
           'https://postnexaapp.netlify.app',
           'http://localhost:3000',
           'http://127.0.0.1:3000',
         ],
-        ExposeHeaders: ['ETag'],
+        ExposeHeaders: ['ETag', 'Content-Range', 'Content-Length'],
         MaxAgeSeconds: 3600,
       }
     ]

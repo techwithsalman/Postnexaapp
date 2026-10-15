@@ -1,18 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
-import { getPresignedUploadUrl, isR2Configured } from '@/lib/storage/r2';
+import { getPresignedUploadUrl, isR2Configured, resolveMimeType } from '@/lib/storage/r2';
 import { EntitlementError, assertCanUploadFile } from '@/lib/billing';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
 import prisma from '@/lib/prisma';
-
 
 const ALLOWED_MIME_TYPES = [
   'image/jpeg',
   'image/jpg',
   'image/png',
   'image/webp',
+  'image/gif',
   'video/mp4',
   'video/quicktime',
+  'video/webm',
 ];
 
 export async function POST(req: NextRequest) {
@@ -32,16 +33,18 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { filename, mimeType, size } = body;
 
-    if (!filename || !mimeType) {
+    if (!filename) {
       return NextResponse.json(
-        { error: 'Missing required parameters: filename, mimeType' },
+        { error: 'Missing required parameter: filename' },
         { status: 400 }
       );
     }
 
-    if (!ALLOWED_MIME_TYPES.includes(mimeType)) {
+    const normalizedMimeType = resolveMimeType(filename, mimeType);
+
+    if (!ALLOWED_MIME_TYPES.includes(normalizedMimeType)) {
       return NextResponse.json(
-        { error: `Invalid file type (${mimeType}). Supported formats: JPG, PNG, WEBP, MP4, MOV.` },
+        { error: `Invalid file type (${mimeType || normalizedMimeType}). Supported formats: JPG, PNG, WEBP, GIF, MP4, MOV, WEBM.` },
         { status: 400 }
       );
     }
@@ -58,7 +61,7 @@ export async function POST(req: NextRequest) {
 
     await assertCanUploadFile(session.workspaceId, fileSize);
 
-    if (mimeType.startsWith('video/')) {
+    if (normalizedMimeType.startsWith('video/')) {
       const now = new Date();
       const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
       
@@ -76,17 +79,18 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const { uploadUrl, objectKey } = await getPresignedUploadUrl(
+    const presignResult = await getPresignedUploadUrl(
       session.workspaceId,
       filename,
-      mimeType,
+      normalizedMimeType,
       900 // 15 minutes validity
     );
 
     return NextResponse.json({
       success: true,
-      uploadUrl,
-      objectKey,
+      uploadUrl: presignResult.uploadUrl,
+      objectKey: presignResult.objectKey,
+      mimeType: presignResult.mimeType,
       workspaceId: session.workspaceId,
       expiresInSeconds: 900,
     });
