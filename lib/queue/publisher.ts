@@ -456,18 +456,34 @@ export class PublishingEngine {
         } else {
           console.log(`[QUEUE] Platform publish started for ${pPost.platform}`);
         }
-        const result = await adapter.publishPost({
-          caption: pPost.customCaption || post.masterCaption,
-          hashtags: pPost.hashtags || undefined,
-          mediaUrl: resolvedMediaUrl,
-          mediaType,
-          contentType: pPost.contentType || 'POST',
-          visibility: pPost.visibility || 'PUBLIC',
-          metadata: metadataObj,
-          accessToken: finalAccessToken,
-          platformAccountId: pPost.socialAccount.platformAccountId,
-          isMock: pPost.socialAccount.isMock,
-        });
+        const isStagingGuard =
+          process.env.DISABLE_REAL_PUBLISHING === 'true' ||
+          process.env.STAGING_MODE === 'true';
+
+        let result;
+        if (isStagingGuard && !pPost.socialAccount.isMock) {
+          console.log(`[STAGING GUARD] Real publishing to ${pPost.platform} intercepted and safely simulated.`);
+          result = {
+            success: true,
+            status: (pPost.platform === 'TIKTOK' && metadataObj?.postMode === 'INBOX') ? ('INBOX_DRAFT' as const) : ('PUBLISHED' as const),
+            externalPostId: `staging_sim_${Date.now()}_${pPost.id}`,
+            externalPostUrl: `https://postnexa-stage.workers.dev/simulated/${pPost.platform.toLowerCase()}/${pPost.id}`,
+            statusMessage: `[STAGING SIMULATION] Real ${pPost.platform} broadcast safely blocked by staging guard`,
+          };
+        } else {
+          result = await adapter.publishPost({
+            caption: pPost.customCaption || post.masterCaption,
+            hashtags: pPost.hashtags || undefined,
+            mediaUrl: resolvedMediaUrl,
+            mediaType,
+            contentType: pPost.contentType || 'POST',
+            visibility: pPost.visibility || 'PUBLIC',
+            metadata: metadataObj,
+            accessToken: finalAccessToken,
+            platformAccountId: pPost.socialAccount.platformAccountId,
+            isMock: pPost.socialAccount.isMock,
+          });
+        }
 
         console.log(`[QUEUE] Platform result: ${result.success ? 'SUCCESS' : 'FAILED'} ${result.statusMessage || result.errorMessage || ''}`);
 

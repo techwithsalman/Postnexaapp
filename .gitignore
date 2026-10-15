@@ -11,9 +11,12 @@
 .env.production.local
 .env.local
 !.env.example
+!.env.staging.example
 
-# Next.js Build Output
+# Next.js & OpenNext Build Output
 /.next/
+/.open-next/
+/.wrangler/
 /out/
 
 # Production & Packaging

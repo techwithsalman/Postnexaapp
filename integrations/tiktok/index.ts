@@ -215,17 +215,19 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
           }
         }
         cleanPath = cleanPath.replace(/^\//, '');
-        const candidate1 = path.join(process.cwd(), 'public', cleanPath);
-        const candidate2 = path.join(process.cwd(), cleanPath);
+        if (typeof fs?.existsSync === 'function' && typeof process?.cwd === 'function') {
+          const candidate1 = path.join(process.cwd(), 'public', cleanPath);
+          const candidate2 = path.join(process.cwd(), cleanPath);
 
-        if (fs.existsSync(candidate1)) {
-          localFilePath = candidate1;
-        } else if (fs.existsSync(candidate2)) {
-          localFilePath = candidate2;
+          if (fs.existsSync(candidate1)) {
+            localFilePath = candidate1;
+          } else if (fs.existsSync(candidate2)) {
+            localFilePath = candidate2;
+          }
         }
       }
 
-      if (localFilePath) {
+      if (localFilePath && typeof fs?.readFileSync === 'function') {
         fileSize = fs.statSync(localFilePath).size;
         videoBuffer = fs.readFileSync(localFilePath);
       } else if (payload.mediaUrl && (payload.mediaUrl.startsWith('http://') || payload.mediaUrl.startsWith('https://'))) {

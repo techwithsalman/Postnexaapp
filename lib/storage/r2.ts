@@ -472,7 +472,11 @@ export async function uploadMediaAsset(
     }
   }
 
-  // Local Storage Fallback
+  // Local Storage Fallback (only on environments with writable filesystem)
+  if (typeof fs?.existsSync !== 'function' || typeof fs?.writeFileSync !== 'function' || typeof process?.cwd !== 'function') {
+    throw new Error('Cloudflare R2 is required in worker environments. Local filesystem storage is not available.');
+  }
+
   const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
   if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });

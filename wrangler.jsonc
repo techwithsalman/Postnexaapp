@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "postnexa-stage",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2024-09-23",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "triggers": {
+    "crons": [
+      "* * * * *"
+    ]
+  },
+  "vars": {
+    "NODE_ENV": "production",
+    "NEXT_PUBLIC_APP_ENV": "staging",
+    "DISABLE_REAL_PUBLISHING": "true",
+    "STAGING_MODE": "true",
+    "APP_URL": "https://postnexa-stage.workers.dev",
+    "NEXT_PUBLIC_APP_URL": "https://postnexa-stage.workers.dev"
+  }
+}
