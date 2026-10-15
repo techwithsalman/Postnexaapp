@@ -97,7 +97,7 @@ function getOAuthNotice(search: string) {
     };
   }
 
-  if (params.get('tiktok_connected')) {
+  if (params.get('tiktok_connected') || params.get('connected') === 'tiktok') {
     return {
       type: 'success' as const,
       message: 'Official TikTok account connected successfully via OAuth Login Kit.',
@@ -111,8 +111,8 @@ function getOAuthNotice(search: string) {
       authorization_cancelled: 'TikTok login was cancelled before account was connected.',
       access_denied: 'TikTok authorization was denied or cancelled.',
       non_sandbox_target: 'TikTok Sandbox Error: Logged-in account is not an authorized Sandbox Target User in TikTok Developer Portal.',
-      missing_client_key: 'TIKTOK_CLIENT_KEY is missing in environment variables (.env).',
-      missing_credentials: 'TikTok API credentials are not configured in .env.',
+      missing_client_key: 'TIKTOK_CLIENT_KEY is missing in environment variables (.env / Netlify).',
+      missing_credentials: 'TikTok API credentials are not configured in environment variables.',
       invalid_state: 'TikTok OAuth state security verification failed. Please try connecting again.',
       state_already_used: 'TikTok OAuth state was already used. Please initiate a fresh login.',
       state_expired: 'TikTok OAuth state expired (valid for 10 minutes). Please try connecting again.',
@@ -126,6 +126,9 @@ function getOAuthNotice(search: string) {
       token_expired: 'TikTok access token is expired or invalid.',
       user_info_failed: 'Failed to retrieve TikTok profile info.',
       tiktok_oauth_failed: 'TikTok login failed. Please try again.',
+      social_account_limit_reached: 'You have reached your connected account limit for your current plan.',
+      state_mismatch: 'OAuth state does not match your current session. Possible CSRF attack prevented.',
+      unauthorized: 'You must be logged in to connect a social account.',
     };
 
     const baseMessage = ttMessages[ttError] || `TikTok OAuth Error (${ttError})`;
@@ -224,10 +227,25 @@ export default function ConnectedAccountsPage() {
 
       if (event.data?.type === 'SOCIAL_ACCOUNT_CONNECTED') {
         fetchAccounts();
-        setOauthNotice({ type: 'success', message: 'Account connected successfully.' });
+        const plat = event.data?.platform;
+        const msg = plat === 'TIKTOK'
+          ? 'Official TikTok account connected successfully via OAuth Login Kit.'
+          : plat
+          ? `${plat} account connected successfully.`
+          : 'Account connected successfully.';
+        setOauthNotice({ type: 'success', message: msg });
         setActionLoadingPlatform(null);
       } else if (event.data?.type === 'SOCIAL_ACCOUNT_ERROR') {
-        setOauthNotice({ type: 'error', message: 'Connection failed: ' + event.data.error });
+        const plat = event.data?.platform;
+        const err = event.data?.error || 'unknown_error';
+        const errDesc = event.data?.errorDescription;
+        if (plat === 'TIKTOK') {
+          const qs = `?tiktok_error=${encodeURIComponent(err)}${errDesc ? `&tiktok_error_desc=${encodeURIComponent(errDesc)}` : ''}`;
+          const notice = getOAuthNotice(qs);
+          setOauthNotice(notice || { type: 'error', message: 'TikTok connection failed: ' + err });
+        } else {
+          setOauthNotice({ type: 'error', message: 'Connection failed: ' + err });
+        }
         setActionLoadingPlatform(null);
       }
     };
@@ -259,6 +277,9 @@ export default function ConnectedAccountsPage() {
           setActionLoadingPlatform(null);
         }
       }, 500);
+    } else {
+      // Browser popup blocker prevented popup from opening, navigate directly
+      window.location.href = url;
     }
   };
 
@@ -276,7 +297,7 @@ export default function ConnectedAccountsPage() {
       window.open('https://developers.snap.com/', '_blank', 'noopener,noreferrer');
       return;
     }
-    if (platform === 'TIKTOK' && mode.realTikTokConfigured) {
+    if (platform === 'TIKTOK') {
       setActionLoadingPlatform(platform);
       openOAuthPopup(`/api/oauth/tiktok/connect`);
       return;

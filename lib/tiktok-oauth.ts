@@ -15,24 +15,37 @@ function sanitizeEnv(val: string | undefined): string {
 }
 
 export function getTikTokClientKey(): string {
-  return sanitizeEnv(process.env.TIKTOK_CLIENT_KEY);
+  return sanitizeEnv(
+    process.env.TIKTOK_CLIENT_KEY ||
+    process.env.TIKTOK_CLIENT_ID ||
+    process.env.TIKTOK_APP_ID
+  );
 }
 
 export function getTikTokClientSecret(): string {
-  return sanitizeEnv(process.env.TIKTOK_CLIENT_SECRET);
+  return sanitizeEnv(
+    process.env.TIKTOK_CLIENT_SECRET ||
+    process.env.TIKTOK_SECRET ||
+    process.env.TIKTOK_APP_SECRET
+  );
 }
 
-export function getTikTokRedirectUri(): string {
+export function getTikTokRedirectUri(baseUrl?: string): string {
   const envUri = sanitizeEnv(process.env.TIKTOK_REDIRECT_URI);
   if (envUri) return envUri;
 
-  const appUrl = sanitizeEnv(process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL);
+  const appUrl = baseUrl || sanitizeEnv(process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL);
   if (appUrl) {
     const cleanAppUrl = appUrl.replace(/\/+$/, '');
     return `${cleanAppUrl}/tiktok/callback/`;
   }
 
-  return (process.env.NODE_ENV === 'production' ? 'https://postnexaapp.netlify.app/tiktok/callback/' : 'http://localhost:3000/tiktok/callback/');
+  return (process.env.NODE_ENV === 'production' ? 'https://app.postnexa.world/tiktok/callback/' : 'http://localhost:3000/tiktok/callback/');
+}
+
+export function getTikTokScopes(): string {
+  const envScopes = sanitizeEnv(process.env.TIKTOK_SCOPES);
+  return envScopes || 'user.info.basic,video.upload,video.publish';
 }
 
 export function maskCredential(val: string): string {
@@ -48,12 +61,12 @@ export function isRealTikTokConfigured(): boolean {
 
 export function isTikTokSandbox(): boolean {
   const clientKey = getTikTokClientKey();
-  return clientKey.startsWith('sb');
+  return clientKey.startsWith('sb') || sanitizeEnv(process.env.TIKTOK_ENVIRONMENT).toLowerCase() === 'sandbox';
 }
 
-export function getTikTokEnvironmentInfo() {
+export function getTikTokEnvironmentInfo(baseUrl?: string) {
   const clientKey = getTikTokClientKey();
-  const redirectUri = getTikTokRedirectUri();
+  const redirectUri = getTikTokRedirectUri(baseUrl);
   const isConfigured = isRealTikTokConfigured();
   const isSandbox = isTikTokSandbox();
 
@@ -74,13 +87,13 @@ function generateCodeChallenge(verifier: string): string {
   return crypto.createHash('sha256').update(verifier).digest('base64url');
 }
 
-export async function createTikTokAuthorizationUrl(session: SessionPayload): Promise<string> {
+export async function createTikTokAuthorizationUrl(session: SessionPayload, baseUrl?: string): Promise<string> {
   const clientKey = getTikTokClientKey();
   if (!clientKey) {
     throw new TikTokOAuthError('TIKTOK_CLIENT_KEY is missing in environment variables', 'MISSING_CLIENT_KEY');
   }
 
-  const redirectUri = getTikTokRedirectUri();
+  const redirectUri = getTikTokRedirectUri(baseUrl);
   const state = crypto.randomBytes(24).toString('hex');
   const codeVerifier = generatePkceVerifier();
   const codeChallenge = generateCodeChallenge(codeVerifier);
@@ -97,7 +110,7 @@ export async function createTikTokAuthorizationUrl(session: SessionPayload): Pro
     },
   });
 
-  const scope = 'user.info.basic,video.upload,video.publish';
+  const scope = getTikTokScopes();
 
   const params = new URLSearchParams({
     client_key: clientKey,
@@ -114,6 +127,7 @@ export async function createTikTokAuthorizationUrl(session: SessionPayload): Pro
 
   console.log('[TIKTOK DEBUG] CLIENT KEY:', maskCredential(clientKey));
   console.log('[TIKTOK DEBUG] REDIRECT URI:', redirectUri);
+  console.log('[TIKTOK DEBUG] SCOPES:', scope);
   console.log('[TIKTOK DEBUG] PKCE CHALLENGE FORMAT: BASE64URL');
   console.log('[TIKTOK DEBUG] AUTH URL INITIATED');
 
@@ -226,8 +240,8 @@ export async function exchangeTikTokCodeForTokens(code: string, state: string) {
   };
 }
 
-export async function fetchTikTokUserInfo(accessToken: string) {
-  let openId = '';
+export async function fetchTikTokUserInfo(accessToken: string, fallbackOpenId?: string) {
+  let openId = fallbackOpenId || '';
   let displayName = '';
   let username = '';
   let avatarUrl = '';
@@ -252,7 +266,7 @@ export async function fetchTikTokUserInfo(accessToken: string) {
       lastErrorMessage = data.error?.message || 'Access token invalid or expired';
     } else if (res.ok && data.error?.code === 'ok' && data.data?.user) {
       const u = data.data.user;
-      openId = u.open_id || '';
+      if (u.open_id) openId = u.open_id;
       displayName = u.display_name || '';
       avatarUrl = u.avatar_url || u.avatar_large_url || u.avatar_url_100 || '';
     } else if (data.error?.message) {
@@ -308,9 +322,9 @@ export async function fetchTikTokUserInfo(accessToken: string) {
   }
 
   return {
-    openId,
-    displayName: displayName || 'TikTok Creator',
-    username: username || 'tiktok_creator',
+    openId: openId || fallbackOpenId || `tt_${Date.now()}`,
+    displayName: displayName || username || 'TikTok Creator',
+    username: username || displayName || 'tiktok_creator',
     avatarUrl: avatarUrl || null,
   };
 }

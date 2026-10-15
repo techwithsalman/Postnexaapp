@@ -1,6 +1,6 @@
 import assert from 'assert';
 import { NextRequest } from 'next/server';
-import { GET as callbackGET } from '../src/app/tiktok/callback/route';
+import { GET as callbackGET } from '../app/tiktok/callback/route';
 
 async function runCallbackTests() {
   console.log('=== TESTING TIKTOK CALLBACK ROUTE PARAMETER HANDLING ===\n');

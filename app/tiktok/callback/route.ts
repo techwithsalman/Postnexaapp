@@ -17,15 +17,10 @@ function sanitizeErrorDescription(desc: string | null | undefined): string | und
 }
 
 function redirectToAccounts(req: NextRequest, params: { connected?: boolean; error?: string; errorDesc?: string }) {
-  return createOAuthCallbackResponse('TIKTOK', !!params.connected, params.error, getBaseUrl(req));
+  return createOAuthCallbackResponse('TIKTOK', !!params.connected, params.error, getBaseUrl(req), params.errorDesc);
 }
 
 export async function GET(req: NextRequest) {
-  const session = await getSession();
-  if (!session) {
-    return redirectToAccounts(req, { error: 'unauthorized', errorDesc: 'You must be logged in.' });
-  }
-
   const { searchParams } = new URL(req.url);
   const code = searchParams.get('code');
   const state = searchParams.get('state');
@@ -110,12 +105,17 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  const session = await getSession();
+  if (!session) {
+    return redirectToAccounts(req, { error: 'unauthorized', errorDesc: 'You must be logged in.' });
+  }
+
   try {
     const tokenResult = await exchangeTikTokCodeForTokens(code, state);
     if (tokenResult.userId !== session.userId || tokenResult.workspaceId !== session.workspaceId) {
       throw new TikTokOAuthError('OAuth state does not match your current session. Possible CSRF attack prevented.', 'STATE_MISMATCH');
     }
-    const userInfo = await fetchTikTokUserInfo(tokenResult.accessToken);
+    const userInfo = await fetchTikTokUserInfo(tokenResult.accessToken, tokenResult.openId);
 
     const tokenData = {
       accessToken: encryptToken(tokenResult.accessToken),

@@ -1,5 +1,5 @@
 import assert from 'assert';
-import { TikTokAdapter } from '../src/integrations/tiktok';
+import { TikTokAdapter } from '../integrations/tiktok';
 
 async function runTests() {
   console.log('Running TikTok Diagnostics & File Upload Tests...');

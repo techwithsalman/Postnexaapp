@@ -5,7 +5,8 @@ export function createOAuthCallbackResponse(
   platform: string,
   success: boolean,
   errorToken?: string,
-  baseUrl?: string
+  baseUrl?: string,
+  errorDesc?: string
 ) {
   const effectiveBaseUrl = (baseUrl && !baseUrl.includes('app.techwithsalman.online')) 
     ? baseUrl 
@@ -16,9 +17,14 @@ export function createOAuthCallbackResponse(
     targetOrigin = new URL(effectiveBaseUrl).origin;
   } catch {}
 
+  const platLower = platform.toLowerCase();
+  const descParam = errorDesc ? `&${platLower}_error_desc=${encodeURIComponent(errorDesc)}` : '';
+
   const fallbackUrl = success
-    ? `${effectiveBaseUrl}/accounts?connected=${platform.toLowerCase()}`
-    : `${effectiveBaseUrl}/accounts?meta_error=${errorToken || 'oauth_failed'}`;
+    ? `${effectiveBaseUrl}/accounts?connected=${platLower}&${platLower}_connected=1`
+    : (platLower === 'tiktok'
+        ? `${effectiveBaseUrl}/accounts?tiktok_error=${encodeURIComponent(errorToken || 'tiktok_oauth_failed')}${descParam}`
+        : `${effectiveBaseUrl}/accounts?meta_error=${encodeURIComponent(errorToken || 'oauth_failed')}${descParam}`);
 
   const html = `
     <!DOCTYPE html>
@@ -36,7 +42,8 @@ export function createOAuthCallbackResponse(
               { 
                 type: '${success ? 'SOCIAL_ACCOUNT_CONNECTED' : 'SOCIAL_ACCOUNT_ERROR'}', 
                 platform: '${platform}',
-                ${!success ? `error: '${errorToken}'` : ''}
+                ${!success ? `error: '${errorToken}',` : ''}
+                ${!success && errorDesc ? `errorDescription: ${JSON.stringify(errorDesc)},` : ''}
               }, 
               '${targetOrigin}'
             );
@@ -53,6 +60,9 @@ export function createOAuthCallbackResponse(
   `;
 
   return new NextResponse(html, {
-    headers: { 'Content-Type': 'text/html' }
+    headers: {
+      'Content-Type': 'text/html',
+      'Location': fallbackUrl,
+    }
   });
 }

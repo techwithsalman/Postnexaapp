@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.redirect(url);
     }
 
-    const authorizationUrl = await createTikTokAuthorizationUrl(session);
+    const authorizationUrl = await createTikTokAuthorizationUrl(session, getBaseUrl(req));
     console.log('[TIKTOK DEBUG] REDIRECTING USER TO AUTH URL');
     return NextResponse.redirect(authorizationUrl);
   } catch (error: any) {
