@@ -5,7 +5,7 @@ import {
   getPresignedDownloadUrl,
   resolveMediaAccessUrl,
   isR2Configured,
-} from '../src/lib/storage/r2';
+} from '../lib/storage/r2';
 
 async function runPhase2SecurityTests() {
   console.log('=== RUNNING PHASE 2 R2 SECURITY VERIFICATION TESTS ===\n');

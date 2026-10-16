@@ -11,6 +11,7 @@ import {
   AbortMultipartUploadCommand
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { getEnv } from '@/lib/env';
 
 export interface StorageUploadResult {
   url: string;
@@ -24,28 +25,76 @@ function sanitizeEnv(val: string | undefined): string {
 }
 
 export function getR2AccountId(): string {
-  return sanitizeEnv(process.env.R2_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID);
+  return sanitizeEnv(getEnv('R2_ACCOUNT_ID') || getEnv('CLOUDFLARE_ACCOUNT_ID'));
 }
 
 export function getR2AccessKeyId(): string {
-  return sanitizeEnv(process.env.R2_ACCESS_KEY_ID || process.env.CLOUDFLARE_R2_ACCESS_KEY_ID || process.env.R2_ACCESS_KEY);
+  return sanitizeEnv(getEnv('R2_ACCESS_KEY_ID') || getEnv('CLOUDFLARE_R2_ACCESS_KEY_ID') || getEnv('R2_ACCESS_KEY'));
 }
 
 export function getR2SecretAccessKey(): string {
-  return sanitizeEnv(process.env.R2_SECRET_ACCESS_KEY || process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY || process.env.R2_SECRET_KEY);
+  return sanitizeEnv(getEnv('R2_SECRET_ACCESS_KEY') || getEnv('CLOUDFLARE_R2_SECRET_ACCESS_KEY') || getEnv('R2_SECRET_KEY'));
 }
 
 export function getR2BucketName(): string {
-  return sanitizeEnv(process.env.R2_BUCKET_NAME || process.env.CLOUDFLARE_R2_BUCKET || process.env.R2_BUCKET || 'postnexa-media');
+  return sanitizeEnv(getEnv('R2_BUCKET_NAME') || getEnv('CLOUDFLARE_R2_BUCKET') || getEnv('R2_BUCKET') || 'postnexa-media');
 }
 
-export function isR2Configured(): boolean {
+export function getR2Bucket(): any {
+  try {
+    // @ts-ignore
+    const { getCloudflareContext } = require('@opennextjs/cloudflare');
+    const ctx = getCloudflareContext();
+    if (ctx?.env?.R2_BUCKET) {
+      return ctx.env.R2_BUCKET;
+    }
+  } catch {
+    // Context lookup fallback
+  }
+
+  try {
+    const g = globalThis as any;
+    const cfSymbol = Symbol.for('__cloudflare-context__');
+    const cfContext = g[cfSymbol] || g.__cf_context__;
+    if (cfContext?.env?.R2_BUCKET) {
+      return cfContext.env.R2_BUCKET;
+    }
+    if (g.env?.R2_BUCKET) {
+      return g.env.R2_BUCKET;
+    }
+  } catch {
+    // Global lookup fallback
+  }
+
+  return null;
+}
+
+export function isCloudflareRuntime(): boolean {
+  try {
+    if (typeof (globalThis as any).WebSocketPair !== 'undefined') return true;
+    if (typeof (navigator as any) !== 'undefined' && (navigator as any).userAgent === 'Cloudflare-Workers') return true;
+    const g = globalThis as any;
+    if (g[Symbol.for('__cloudflare-context__')] || g.__cf_context__ || g.env) return true;
+    if (process.env.NEXT_RUNTIME === 'edge') return true;
+    if (process.env.CF_PAGES || process.env.CLOUDFLARE_WORKERS) return true;
+    if ((process.env.STORAGE_PROVIDER || '').toLowerCase() === 'r2') return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export function hasS3Credentials(): boolean {
   return Boolean(
     getR2AccountId() &&
     getR2AccessKeyId() &&
     getR2SecretAccessKey() &&
     getR2BucketName()
   );
+}
+
+export function isR2Configured(): boolean {
+  return Boolean(hasS3Credentials() || getR2Bucket());
 }
 
 export function getR2Client(): S3Client {
@@ -158,29 +207,39 @@ export async function getPresignedUploadUrl(
   expiresInSeconds = 900
 ): Promise<{ uploadUrl: string; objectKey: string; mimeType: string }> {
   if (!isR2Configured()) {
-    throw new Error('Cloudflare R2 is not configured in environment variables.');
+    throw new Error('Cloudflare R2 is not configured in environment variables or bucket bindings.');
   }
 
-  // Attempt auto-sync of CORS once per server instance if R2 is configured
-  if (!r2CorsSyncAttempted) {
-    r2CorsSyncAttempted = true;
-    syncR2BucketCors().catch(() => {});
-  }
-
-  const client = getR2Client();
-  const bucketName = getR2BucketName();
   const objectKey = buildR2ObjectKey(workspaceId, fileName);
   const normalizedMime = resolveMimeType(fileName, mimeType);
 
-  const command = new PutObjectCommand({
-    Bucket: bucketName,
-    Key: objectKey,
-    ContentType: normalizedMime,
-  });
+  if (hasS3Credentials()) {
+    // Attempt auto-sync of CORS once per server instance if R2 is configured
+    if (!r2CorsSyncAttempted) {
+      r2CorsSyncAttempted = true;
+      syncR2BucketCors().catch(() => {});
+    }
 
-  const uploadUrl = await getSignedUrl(client, command, { expiresIn: expiresInSeconds });
+    const client = getR2Client();
+    const bucketName = getR2BucketName();
 
-  return { uploadUrl, objectKey, mimeType: normalizedMime };
+    const command = new PutObjectCommand({
+      Bucket: bucketName,
+      Key: objectKey,
+      ContentType: normalizedMime,
+    });
+
+    const uploadUrl = await getSignedUrl(client, command, { expiresIn: expiresInSeconds });
+    return { uploadUrl, objectKey, mimeType: normalizedMime };
+  }
+
+  if (getR2Bucket()) {
+    const appUrl = getEnv('NEXT_PUBLIC_APP_URL') || getEnv('APP_URL') || '';
+    const uploadUrl = `${appUrl.replace(/\/+$/, '')}/api/upload/direct?key=${encodeURIComponent(objectKey)}`;
+    return { uploadUrl, objectKey, mimeType: normalizedMime };
+  }
+
+  throw new Error('Cloudflare R2 is not configured in environment variables.');
 }
 
 /**
@@ -356,29 +415,45 @@ export async function deleteR2Object(
     return { success: false, error: err };
   }
 
-  if (!isR2Configured()) {
-    console.log(`[R2 Storage Simulation] Deletion logged for key ${objectKey} (R2 not configured in env)`);
-    return { success: true };
+  const bucket = getR2Bucket();
+  if (bucket) {
+    try {
+      await bucket.delete(objectKey);
+      console.log(`[R2 Native Storage] Successfully deleted object key: ${objectKey}`);
+      return { success: true };
+    } catch (err: any) {
+      console.error(`[R2 Native Storage Error] Failed to delete ${objectKey}:`, err);
+      return { success: false, error: err?.message };
+    }
   }
 
-  try {
-    const client = getR2Client();
-    const bucketName = process.env.R2_BUCKET_NAME!;
+  if (hasS3Credentials()) {
+    try {
+      const client = getR2Client();
+      const bucketName = getR2BucketName();
 
-    await client.send(
-      new DeleteObjectCommand({
-        Bucket: bucketName,
-        Key: objectKey,
-      })
-    );
+      await client.send(
+        new DeleteObjectCommand({
+          Bucket: bucketName,
+          Key: objectKey,
+        })
+      );
 
-    console.log(`[R2 Private Storage] Successfully deleted object key: ${objectKey}`);
-    return { success: true };
-  } catch (err: any) {
-    const msg = err?.message || 'R2 DeleteObjectCommand failed';
-    console.error(`[R2 Storage Delete Error] Failed to delete ${objectKey}:`, err);
-    return { success: false, error: msg };
+      console.log(`[R2 Private Storage] Successfully deleted object key: ${objectKey}`);
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || 'R2 DeleteObjectCommand failed';
+      console.error(`[R2 Storage Delete Error] Failed to delete ${objectKey}:`, err);
+      return { success: false, error: msg };
+    }
   }
+
+  if (isCloudflareRuntime()) {
+    return { success: false, error: 'Cloudflare R2 storage is not configured' };
+  }
+
+  console.log(`[R2 Storage Simulation] Deletion logged for key ${objectKey} (R2 not configured in env)`);
+  return { success: true };
 }
 
 /**
@@ -393,8 +468,13 @@ export async function resolveMediaAccessUrl(mediaUrl: string, workspaceId?: stri
     return '';
   }
 
-  // Local uploads or absolute HTTP URLs return as is
-  if (mediaUrl.startsWith('/uploads/') || mediaUrl.startsWith('http://localhost') || mediaUrl.startsWith('http://127.0.0.1')) {
+  // Local uploads or absolute HTTP URLs return as is (unless pointing to R2 or media route)
+  if (
+    !mediaUrl.includes('r2.cloudflarestorage.com') &&
+    !mediaUrl.includes('r2.dev') &&
+    !mediaUrl.startsWith('workspaces/') &&
+    (mediaUrl.startsWith('/uploads/') || mediaUrl.startsWith('http://localhost') || mediaUrl.startsWith('http://127.0.0.1'))
+  ) {
     return mediaUrl;
   }
 
@@ -402,12 +482,20 @@ export async function resolveMediaAccessUrl(mediaUrl: string, workspaceId?: stri
   if (
     mediaUrl.includes('r2.cloudflarestorage.com') ||
     mediaUrl.includes('r2.dev') ||
-    mediaUrl.startsWith('workspaces/')
+    mediaUrl.startsWith('workspaces/') ||
+    mediaUrl.startsWith('/api/media/')
   ) {
     let objectKey = mediaUrl;
-    if (mediaUrl.startsWith('http://') || mediaUrl.startsWith('https://')) {
+    if (mediaUrl.startsWith('/api/media/')) {
+      objectKey = mediaUrl.replace(/^\/api\/media\//, '');
+    } else if (mediaUrl.startsWith('http://') || mediaUrl.startsWith('https://')) {
       try {
-        objectKey = new URL(mediaUrl).pathname.replace(/^\//, '');
+        const parsedUrl = new URL(mediaUrl);
+        if (parsedUrl.pathname.startsWith('/api/media/')) {
+          objectKey = parsedUrl.pathname.replace(/^\/api\/media\//, '');
+        } else {
+          objectKey = parsedUrl.pathname.replace(/^\//, '');
+        }
       } catch {
         // ignore
       }
@@ -422,14 +510,22 @@ export async function resolveMediaAccessUrl(mediaUrl: string, workspaceId?: stri
       throw new Error(`Unauthorized cross-client access to R2 media asset for workspace: ${workspaceId}`);
     }
 
-    if (process.env.R2_PUBLIC_DOMAIN) {
-      const publicDomain = process.env.R2_PUBLIC_DOMAIN.replace(/\/+$/, '');
-      return `${publicDomain}/${objectKey}`;
+    const publicDomain = getEnv('R2_PUBLIC_DOMAIN');
+    if (publicDomain) {
+      const cleanDomain = publicDomain.replace(/\/+$/, '');
+      return `${cleanDomain}/${objectKey}`;
     }
 
-    if (isR2Configured()) {
+    if (hasS3Credentials()) {
       return getPresignedDownloadUrl(objectKey, 3600);
     }
+
+    const appUrl = getEnv('NEXT_PUBLIC_APP_URL') || getEnv('APP_URL') || '';
+    if (appUrl) {
+      return `${appUrl.replace(/\/+$/, '')}/api/media/${objectKey}`;
+    }
+
+    return `/api/media/${objectKey}`;
   }
 
   return mediaUrl;
@@ -441,14 +537,44 @@ export async function uploadMediaAsset(
   buffer: Buffer,
   mimeType: string
 ): Promise<StorageUploadResult> {
-  const isR2 = isR2Configured();
+  const objectKey = buildR2ObjectKey(workspaceId, fileName);
+  const normalizedMime = resolveMimeType(fileName, mimeType);
 
-  if (isR2) {
+  // 1. Native Cloudflare R2 bucket binding (zero-config, high-performance workerd binding)
+  const bucket = getR2Bucket();
+  if (bucket) {
+    try {
+      await bucket.put(objectKey, buffer, {
+        httpMetadata: {
+          contentType: normalizedMime,
+        },
+        customMetadata: {
+          workspaceId,
+          originalName: sanitizeFileName(fileName),
+        },
+      });
+
+      const mediaUrl = await resolveMediaAccessUrl(objectKey, workspaceId);
+      console.log(`[R2 Native Storage] File uploaded to R2 Object Key: ${objectKey}`);
+
+      return {
+        url: mediaUrl,
+        key: objectKey,
+        storageProvider: 'R2',
+      };
+    } catch (err: any) {
+      console.error('[R2 Native Storage Error]:', err);
+      if (isCloudflareRuntime()) {
+        throw new Error(`Failed to upload to Cloudflare R2: ${err?.message || err}`);
+      }
+    }
+  }
+
+  // 2. AWS SDK S3 client fallback for R2 (when S3 credentials are configured)
+  if (hasS3Credentials()) {
     try {
       const client = getR2Client();
       const bucketName = getR2BucketName();
-      const objectKey = buildR2ObjectKey(workspaceId, fileName);
-      const normalizedMime = resolveMimeType(fileName, mimeType);
 
       await client.send(
         new PutObjectCommand({
@@ -460,19 +586,29 @@ export async function uploadMediaAsset(
       );
 
       const presignedDownloadUrl = await getPresignedDownloadUrl(objectKey, 3600);
-      console.log(`[R2 Private Storage] File uploaded to R2 Object Key: ${objectKey}`);
+      console.log(`[R2 S3 Storage] File uploaded to R2 Object Key: ${objectKey}`);
 
       return {
         url: presignedDownloadUrl,
         key: objectKey,
         storageProvider: 'R2',
       };
-    } catch (err) {
-      console.error('[R2 Storage Error] Falling back to local storage:', err);
+    } catch (err: any) {
+      console.error('[R2 S3 Storage Error]:', err);
+      if (isCloudflareRuntime()) {
+        throw new Error(`Failed to upload to Cloudflare R2 via S3 client: ${err?.message || err}`);
+      }
     }
   }
 
-  // Local Storage Fallback (only on environments with writable filesystem)
+  // Never fall back to local filesystem storage in Cloudflare Workers / workerd runtime
+  if (isCloudflareRuntime()) {
+    throw new Error(
+      'Cloudflare R2 storage is required in worker environments. R2 bucket binding "R2_BUCKET" is not configured, and local filesystem storage is disabled.'
+    );
+  }
+
+  // Local Storage Fallback (only on local development environments with writable filesystem)
   if (typeof fs?.existsSync !== 'function' || typeof fs?.writeFileSync !== 'function' || typeof process?.cwd !== 'function') {
     throw new Error('Cloudflare R2 is required in worker environments. Local filesystem storage is not available.');
   }

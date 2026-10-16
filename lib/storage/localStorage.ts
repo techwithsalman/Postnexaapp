@@ -2,6 +2,21 @@ import fs from 'fs';
 import path from 'path';
 import { IStorageProvider, StoredFile } from './index';
 
+function isWorkerRuntime(): boolean {
+  try {
+    if (typeof (globalThis as any).WebSocketPair !== 'undefined') return true;
+    if (typeof (navigator as any) !== 'undefined' && (navigator as any).userAgent === 'Cloudflare-Workers') return true;
+    const g = globalThis as any;
+    if (g[Symbol.for('__cloudflare-context__')] || g.__cf_context__ || g.env) return true;
+    if (process.env.NEXT_RUNTIME === 'edge') return true;
+    if (process.env.CF_PAGES || process.env.CLOUDFLARE_WORKERS) return true;
+    if ((process.env.STORAGE_PROVIDER || '').toLowerCase() === 'r2') return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 export class LocalStorageProvider implements IStorageProvider {
   private uploadDir: string;
   private publicPrefix: string;
@@ -16,12 +31,22 @@ export class LocalStorageProvider implements IStorageProvider {
     }
     this.publicPrefix = '/uploads';
 
-    if (!fs.existsSync(this.uploadDir)) {
-      fs.mkdirSync(this.uploadDir, { recursive: true });
+    if (!isWorkerRuntime() && typeof fs?.existsSync === 'function' && typeof fs?.mkdirSync === 'function') {
+      try {
+        if (!fs.existsSync(this.uploadDir)) {
+          fs.mkdirSync(this.uploadDir, { recursive: true });
+        }
+      } catch (err) {
+        console.warn('[LocalStorageProvider] Could not create local uploadDir (filesystem read-only or virtual):', err);
+      }
     }
   }
 
   async uploadFile(file: Buffer, filename: string, mimeType: string): Promise<StoredFile> {
+    if (isWorkerRuntime()) {
+      throw new Error('Local filesystem storage is not supported in Cloudflare Workers. Please configure Cloudflare R2.');
+    }
+
     const ext = path.extname(filename);
     const baseName = path.basename(filename, ext);
     const uniqueFilename = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}${ext}`;
