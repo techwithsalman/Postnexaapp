@@ -21,7 +21,7 @@
     "NEXT_PUBLIC_APP_ENV": "staging",
     "DISABLE_REAL_PUBLISHING": "true",
     "STAGING_MODE": "true",
-    "APP_URL": "https://postnexa-stage.salmandesigner24.workers.dev",
-    "NEXT_PUBLIC_APP_URL": "https://postnexa-stage.salmandesigner24.workers.dev"
+    "APP_URL": "https://postnexa-stage.postnexa-online.workers.dev",
+    "NEXT_PUBLIC_APP_URL": "https://postnexa-stage.postnexa-online.workers.dev"
   }
 }
