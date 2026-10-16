@@ -10,6 +10,12 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
+  "routes": [
+    {
+      "pattern": "app.postnexa.world/*",
+      "zone_name": "postnexa.world"
+    }
+  ],
   // Scheduled publishing trigger (kept commented out initially until Step 2/Step 3 verification):
   // "triggers": {
   //   "crons": [
