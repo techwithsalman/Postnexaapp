@@ -1,8 +1,37 @@
 import crypto from 'crypto';
 
 const ALGORITHM = 'aes-256-cbc';
-const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || '0123456789abcdef0123456789abcdef'; // 32 characters key
 const IV_LENGTH = 16;
+
+function sanitizeSecret(val: string | undefined): string {
+  if (!val) return '';
+  let str = val.trim();
+  if (
+    (str.startsWith('"') && str.endsWith('"')) ||
+    (str.startsWith("'") && str.endsWith("'"))
+  ) {
+    str = str.slice(1, -1).trim();
+  }
+  return str;
+}
+
+export function getEncryptionKey(): string {
+  let key = process.env.ENCRYPTION_KEY;
+  if (!key) {
+    try {
+      const g = globalThis as any;
+      const cfContext = g[Symbol.for('__cloudflare-context__')] || g.__cf_context__;
+      if (cfContext?.env?.ENCRYPTION_KEY) {
+        key = cfContext.env.ENCRYPTION_KEY;
+      } else if (g.env?.ENCRYPTION_KEY) {
+        key = g.env.ENCRYPTION_KEY;
+      }
+    } catch {
+      // Not in Cloudflare request context
+    }
+  }
+  return sanitizeSecret(key) || '0123456789abcdef0123456789abcdef';
+}
 
 /**
  * Encrypt sensitive string such as OAuth access and refresh tokens
@@ -10,10 +39,11 @@ const IV_LENGTH = 16;
 export function encryptToken(text: string): string {
   if (!text) return '';
   try {
+    const key = getEncryptionKey();
     const iv = crypto.randomBytes(IV_LENGTH);
     const cipher = crypto.createCipheriv(
       ALGORITHM,
-      Buffer.from(ENCRYPTION_KEY.padEnd(32, '0').slice(0, 32)),
+      Buffer.from(key.padEnd(32, '0').slice(0, 32)),
       iv
     );
     let encrypted = cipher.update(text);
@@ -35,9 +65,10 @@ export function decryptToken(text: string): string {
     if (textParts.length !== 2) return text;
     const iv = Buffer.from(textParts[0], 'hex');
     const encryptedText = Buffer.from(textParts[1], 'hex');
+    const key = getEncryptionKey();
     const decipher = crypto.createDecipheriv(
       ALGORITHM,
-      Buffer.from(ENCRYPTION_KEY.padEnd(32, '0').slice(0, 32)),
+      Buffer.from(key.padEnd(32, '0').slice(0, 32)),
       iv
     );
     let decrypted = decipher.update(encryptedText);

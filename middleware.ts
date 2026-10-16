@@ -67,7 +67,8 @@ async function verifyEdgeToken(tokenStr: string, secretStr: string) {
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const rawToken = request.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const validSession = rawToken ? await verifyEdgeToken(rawToken, AUTH_SECRET) : null;
+  const currentSecret = process.env.AUTH_SECRET || process.env.JWT_SECRET || AUTH_SECRET;
+  const validSession = rawToken ? await verifyEdgeToken(rawToken, currentSecret) : null;
 
   const isProtected = PROTECTED_ROUTES.some(
     (route) => pathname === route || pathname.startsWith(`${route}/`)

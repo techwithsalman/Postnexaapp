@@ -1,10 +1,15 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient as PrismaClientDefault } from '@prisma/client';
+import { PrismaClient as PrismaClientWasm } from '@prisma/client/wasm';
 import { Pool, neonConfig } from '@neondatabase/serverless';
 import { PrismaNeon } from '@prisma/adapter-neon';
+
+type PrismaClient = PrismaClientDefault;
 
 declare global {
   // eslint-disable-next-line no-var
   var prisma: PrismaClient | undefined;
+  // eslint-disable-next-line no-var
+  var _neonPool: Pool | undefined;
 }
 
 // In standard Node.js environments (local dev / tests), provide WebSocket polyfill to neonConfig
@@ -18,41 +23,70 @@ if (typeof WebSocket === 'undefined') {
   }
 }
 
-function getResolvedDatabaseUrl(): { dbUrl: string; isPostgres: boolean; absolutePath: string } {
-  const envUrl = process.env.DATABASE_URL || '';
-  
-  if (envUrl.startsWith('postgres://') || envUrl.startsWith('postgresql://')) {
-    return { dbUrl: envUrl, isPostgres: true, absolutePath: 'PostgreSQL Database' };
+export function sanitizeDatabaseUrl(raw: string | undefined): string {
+  if (!raw) return '';
+  let str = raw.trim();
+  if (
+    (str.startsWith('"') && str.endsWith('"')) ||
+    (str.startsWith("'") && str.endsWith("'"))
+  ) {
+    str = str.slice(1, -1).trim();
   }
-
-  const rawPath = envUrl.startsWith('file:') ? envUrl.replace(/^file:/, '') : envUrl;
-
-  let normalizedPath = rawPath.replace(/\\/g, '/');
-  if (!normalizedPath || normalizedPath === './dev.db' || normalizedPath === 'dev.db') {
-    normalizedPath = `${process.cwd().replace(/\\/g, '/')}/prisma/dev.db`;
-  }
-
-  const dbUrl = normalizedPath.startsWith('file:') ? normalizedPath : `file:${normalizedPath}`;
-  return { dbUrl, isPostgres: false, absolutePath: normalizedPath };
+  return str;
 }
 
-const { dbUrl, isPostgres, absolutePath: dbPath } = getResolvedDatabaseUrl();
-
-if (process.env.NEXT_RUNTIME !== 'edge' && typeof (globalThis as any).WebSocketPair === 'undefined') {
-  console.log(`[DATABASE DIAGNOSTIC] Absolute Database Path: ${dbPath}`);
+export function getDatabaseUrl(): string {
+  let envUrl = process.env.DATABASE_URL || '';
+  if (!envUrl) {
+    try {
+      const g = globalThis as any;
+      const cfSymbol = Symbol.for('__cloudflare-context__');
+      const cfContext = g[cfSymbol] || g.__cf_context__;
+      if (cfContext?.env?.DATABASE_URL) {
+        envUrl = cfContext.env.DATABASE_URL;
+      } else if (g.env?.DATABASE_URL) {
+        envUrl = g.env.DATABASE_URL;
+      }
+    } catch {
+      // Context lookup fallback
+    }
+  }
+  return sanitizeDatabaseUrl(envUrl);
 }
 
 function createPrismaClient(): PrismaClient {
-  if (isPostgres) {
-    const pool = new Pool({ connectionString: dbUrl });
+  const envUrl = getDatabaseUrl();
+  const isPostgres = envUrl.startsWith('postgres://') || envUrl.startsWith('postgresql://');
+  const isCloudflare = typeof (globalThis as any).WebSocketPair !== 'undefined' || process.env.NEXT_RUNTIME === 'edge';
+
+  if (isPostgres || isCloudflare) {
+    if (!envUrl) {
+      throw new Error('DATABASE_URL is not set or not accessible in Cloudflare Worker environment.');
+    }
+    const connectionString = envUrl;
+    let pool = global._neonPool;
+    if (!pool) {
+      pool = new Pool({ connectionString });
+      if (process.env.NODE_ENV !== 'production') {
+        global._neonPool = pool;
+      }
+    }
     const adapter = new PrismaNeon(pool);
-    return new PrismaClient({
+    const ClientConstructor = isCloudflare ? (PrismaClientWasm as unknown as typeof PrismaClientDefault) : PrismaClientDefault;
+    return new ClientConstructor({
       adapter,
       log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
     });
   }
 
-  return new PrismaClient({
+  const rawPath = envUrl.startsWith('file:') ? envUrl.replace(/^file:/, '') : envUrl;
+  let normalizedPath = rawPath.replace(/\\/g, '/');
+  if (!normalizedPath || normalizedPath === './dev.db' || normalizedPath === 'dev.db') {
+    normalizedPath = `${process.cwd().replace(/\\/g, '/')}/prisma/dev.db`;
+  }
+  const dbUrl = normalizedPath.startsWith('file:') ? normalizedPath : `file:${normalizedPath}`;
+
+  return new PrismaClientDefault({
     datasources: {
       db: {
         url: dbUrl,
@@ -62,34 +96,31 @@ function createPrismaClient(): PrismaClient {
   });
 }
 
-export const prisma = global.prisma || createPrismaClient();
+let _clientInstance: PrismaClient | null = null;
 
-if (process.env.NODE_ENV !== 'production') {
-  global.prisma = prisma;
+export function getClient(): PrismaClient {
+  if (global.prisma) {
+    return global.prisma;
+  }
+  if (!_clientInstance) {
+    const client = createPrismaClient();
+    _clientInstance = client;
+    if (process.env.NODE_ENV !== 'production') {
+      global.prisma = client;
+    }
+  }
+  return _clientInstance;
 }
 
-if (
-  process.env.NODE_ENV === 'development' &&
-  process.env.RUN_DB_DIAGNOSTICS === 'true' &&
-  Boolean(process.env.DATABASE_URL) &&
-  process.env.NEXT_RUNTIME !== 'edge' &&
-  typeof (globalThis as any).WebSocketPair === 'undefined'
-) {
-  prisma.socialAccount
-    .findFirst({
-      where: { platform: 'TIKTOK', status: 'CONNECTED' },
-    })
-    .then((acc) => {
-      console.log(`[DATABASE DIAGNOSTIC] TikTok SocialAccount Found: ${Boolean(acc)}`);
-      if (acc) {
-        console.log(`[DATABASE DIAGNOSTIC] TikTok User: @${acc.username} (${acc.name})`);
-      }
-    })
-    .catch(() => {
-      console.log('[DATABASE DIAGNOSTIC] TikTok SocialAccount Found: false');
-    });
-}
+export const prisma = new Proxy({} as PrismaClient, {
+  get(_target, prop, receiver) {
+    const client = getClient();
+    const value = Reflect.get(client, prop, receiver);
+    if (typeof value === 'function') {
+      return value.bind(client);
+    }
+    return value;
+  },
+});
 
 export default prisma;
-
-

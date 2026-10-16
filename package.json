@@ -15,7 +15,8 @@
     "electron:build": "cross-env ELECTRON_BUILD=true npm run build && electron-builder --config electron-builder.js",
     "build:cloudflare": "prisma generate && opennextjs-cloudflare build",
     "preview:cloudflare": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
-    "deploy:cloudflare": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
+    "deploy:cloudflare": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+    "deploy": "npm run deploy:cloudflare"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1134.0",

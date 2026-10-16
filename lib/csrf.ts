@@ -1,16 +1,14 @@
 import { NextRequest } from 'next/server';
 import crypto from 'crypto';
 import { getBaseUrl } from '@/lib/url';
-import { AUTH_COOKIE_NAME } from '@/lib/auth';
-
-const CSRF_SECRET = process.env.AUTH_SECRET || process.env.JWT_SECRET || 'social-media-os-dev-super-secure-session-secret-key-32chars';
+import { AUTH_COOKIE_NAME, getAuthSecret } from '@/lib/auth';
 
 /**
  * Generate a session-bound CSRF token using HMAC-SHA256
  */
 export function generateCsrfToken(sessionToken: string): string {
   if (!sessionToken) return '';
-  return crypto.createHmac('sha256', CSRF_SECRET).update(`postnexa-csrf:${sessionToken}`).digest('hex');
+  return crypto.createHmac('sha256', getAuthSecret()).update(`postnexa-csrf:${sessionToken}`).digest('hex');
 }
 
 /**

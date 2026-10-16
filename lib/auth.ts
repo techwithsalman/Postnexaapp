@@ -3,7 +3,40 @@ import jwt from 'jsonwebtoken';
 import { cookies } from 'next/headers';
 import prisma from './prisma';
 
-const AUTH_SECRET = process.env.AUTH_SECRET || process.env.JWT_SECRET || 'social-media-os-dev-super-secure-session-secret-key-32chars';
+function sanitizeSecret(val: string | undefined): string {
+  if (!val) return '';
+  let str = val.trim();
+  if (
+    (str.startsWith('"') && str.endsWith('"')) ||
+    (str.startsWith("'") && str.endsWith("'"))
+  ) {
+    str = str.slice(1, -1).trim();
+  }
+  return str;
+}
+
+export function getAuthSecret(): string {
+  let secret = process.env.AUTH_SECRET || process.env.JWT_SECRET;
+  if (!secret) {
+    try {
+      const g = globalThis as any;
+      const cfContext = g[Symbol.for('__cloudflare-context__')] || g.__cf_context__;
+      if (cfContext?.env?.AUTH_SECRET) {
+        secret = cfContext.env.AUTH_SECRET;
+      } else if (cfContext?.env?.JWT_SECRET) {
+        secret = cfContext.env.JWT_SECRET;
+      } else if (g.env?.AUTH_SECRET) {
+        secret = g.env.AUTH_SECRET;
+      } else if (g.env?.JWT_SECRET) {
+        secret = g.env.JWT_SECRET;
+      }
+    } catch {
+      // Not in Cloudflare request context
+    }
+  }
+  return sanitizeSecret(secret) || 'social-media-os-dev-super-secure-session-secret-key-32chars';
+}
+
 export const AUTH_COOKIE_NAME = 'smos_session_token';
 
 export interface SessionPayload {
@@ -22,12 +55,12 @@ export async function comparePassword(password: string, hash: string): Promise<b
 }
 
 export function signSessionToken(payload: SessionPayload): string {
-  return jwt.sign(payload, AUTH_SECRET, { expiresIn: '7d' });
+  return jwt.sign(payload, getAuthSecret(), { expiresIn: '7d' });
 }
 
 export function verifySessionToken(token: string): SessionPayload | null {
   try {
-    return jwt.verify(token, AUTH_SECRET) as SessionPayload;
+    return jwt.verify(token, getAuthSecret()) as SessionPayload;
   } catch {
     return null;
   }
