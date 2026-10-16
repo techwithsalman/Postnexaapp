@@ -48,15 +48,17 @@ export function getConfiguredMetaRedirectUri(req?: any) {
   return `${appUrl}${META_CALLBACK_PATH}`;
 }
 
+import { getEnv } from './env';
+
 export function isMetaOAuthConfigured(req?: any) {
   const appId =
-    process.env.META_APP_ID?.trim() ||
-    process.env.FACEBOOK_APP_ID?.trim() ||
-    process.env.INSTAGRAM_APP_ID?.trim();
+    getEnv('META_APP_ID') ||
+    getEnv('FACEBOOK_APP_ID') ||
+    getEnv('INSTAGRAM_APP_ID');
   const appSecret =
-    process.env.META_APP_SECRET?.trim() ||
-    process.env.FACEBOOK_APP_SECRET?.trim() ||
-    process.env.INSTAGRAM_APP_SECRET?.trim();
+    getEnv('META_APP_SECRET') ||
+    getEnv('FACEBOOK_APP_SECRET') ||
+    getEnv('INSTAGRAM_APP_SECRET');
 
   return Boolean(appId && appSecret && getConfiguredMetaRedirectUri(req));
 }

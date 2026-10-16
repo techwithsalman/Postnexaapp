@@ -3,6 +3,7 @@ import prisma from '@/lib/prisma';
 import { signSessionToken, AUTH_COOKIE_NAME } from '@/lib/auth';
 import { WORKSPACE_TIMEZONE } from '@/lib/timezone';
 import { ensureDefaultPlans, getPlanByCode } from '@/lib/billing';
+import { getEnv } from '@/lib/env';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,16 +12,16 @@ export async function GET(req: NextRequest) {
   const code = searchParams.get('code');
   const error = searchParams.get('error');
 
-  const appUrl = process.env.NODE_ENV === "production"
-    ? (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "https://postnexaapp.netlify.app")
+  const appUrl = getEnv('NODE_ENV') === "production"
+    ? (getEnv('APP_URL') || getEnv('NEXT_PUBLIC_APP_URL') || "https://app.postnexa.world")
     : "http://localhost:3000";
 
   if (error || !code) {
     return NextResponse.redirect(new URL('/login?error=google_auth_failed', appUrl));
   }
 
-  const clientId = process.env.GOOGLE_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const clientId = getEnv('GOOGLE_CLIENT_ID');
+  const clientSecret = getEnv('GOOGLE_CLIENT_SECRET');
   const redirectUri = `${appUrl}/api/auth/google/callback`;
 
   if (!clientId || !clientSecret) {
@@ -134,10 +135,31 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const workspaceId = user.workspaces[0]?.workspaceId;
+    let workspaceId: string | undefined = user.workspaces[0]?.workspaceId;
 
     if (!workspaceId) {
-      throw new Error('No workspace found for user');
+      const memberRecord = await prisma.workspaceMember.findFirst({
+        where: { userId: user.id },
+      });
+      workspaceId = memberRecord?.workspaceId;
+    }
+
+    if (!workspaceId) {
+      const defaultWsSlug = `${(user.firstName || 'user').toLowerCase().replace(/[^a-z0-9]/g, '')}-workspace-${Math.random().toString(36).substring(2, 6)}`;
+      const newWs = await prisma.workspace.create({
+        data: {
+          name: `${user.firstName || 'My'}'s Workspace`,
+          slug: defaultWsSlug,
+          plan: 'FREE',
+          members: {
+            create: {
+              userId: user.id,
+              role: 'OWNER',
+            },
+          },
+        },
+      });
+      workspaceId = newWs.id;
     }
 
     const token = signSessionToken({

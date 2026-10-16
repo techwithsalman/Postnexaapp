@@ -4,6 +4,8 @@ import { encryptToken, decryptToken } from '@/lib/crypto';
 import { randomBytes, createHash } from 'crypto';
 import { getWorkspaceEntitlements } from '@/lib/billing';
 
+import { getEnv } from '@/lib/env';
+
 export class YouTubeOAuthError extends Error {
   constructor(public code: string, message: string, public status = 400) {
     super(message);
@@ -20,15 +22,15 @@ export function hashToken(token: string): string {
 }
 
 export function getYouTubeConfig() {
-  const clientId = process.env.GOOGLE_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const clientId = getEnv('GOOGLE_CLIENT_ID');
+  const clientSecret = getEnv('GOOGLE_CLIENT_SECRET');
 
   // Enforce explicit production URL exactly as registered in Google Cloud Console
   // Fallback to localhost ONLY if explicitly running local development
-  const redirectUri = process.env.YOUTUBE_REDIRECT_URI || 
-    (process.env.NODE_ENV === "development" 
+  const redirectUri = getEnv('YOUTUBE_REDIRECT_URI') || 
+    (getEnv('NODE_ENV') === "development" 
       ? "http://localhost:3000/api/oauth/youtube/callback" 
-      : ((process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "https://postnexaapp.netlify.app") + "/api/oauth/youtube/callback"));
+      : ((getEnv('APP_URL') || getEnv('NEXT_PUBLIC_APP_URL') || "https://app.postnexa.world") + "/api/oauth/youtube/callback"));
 
   if (!clientId || !clientSecret) {
     throw new YouTubeOAuthError(

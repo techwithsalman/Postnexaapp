@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import prisma from './prisma';
 import { SessionPayload } from './auth';
+import { getEnv } from './env';
 
 export class TikTokOAuthError extends Error {
   constructor(message: string, public code: string) {
@@ -16,17 +17,17 @@ function sanitizeEnv(val: string | undefined): string {
 
 export function getTikTokClientKey(): string {
   return sanitizeEnv(
-    process.env.TIKTOK_CLIENT_KEY ||
-    process.env.TIKTOK_CLIENT_ID ||
-    process.env.TIKTOK_APP_ID
+    getEnv('TIKTOK_CLIENT_KEY') ||
+    getEnv('TIKTOK_CLIENT_ID') ||
+    getEnv('TIKTOK_APP_ID')
   );
 }
 
 export function getTikTokClientSecret(): string {
   return sanitizeEnv(
-    process.env.TIKTOK_CLIENT_SECRET ||
-    process.env.TIKTOK_SECRET ||
-    process.env.TIKTOK_APP_SECRET
+    getEnv('TIKTOK_CLIENT_SECRET') ||
+    getEnv('TIKTOK_SECRET') ||
+    getEnv('TIKTOK_APP_SECRET')
   );
 }
 

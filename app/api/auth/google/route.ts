@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getEnv } from '@/lib/env';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const clientId = process.env.GOOGLE_CLIENT_ID;
+  const clientId = getEnv('GOOGLE_CLIENT_ID');
   
-  const appUrl = process.env.NODE_ENV === "production"
-    ? (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "https://postnexaapp.netlify.app")
+  const appUrl = getEnv('NODE_ENV') === "production"
+    ? (getEnv('APP_URL') || getEnv('NEXT_PUBLIC_APP_URL') || "https://app.postnexa.world")
     : "http://localhost:3000";
     
   const redirectUri = `${appUrl}/api/auth/google/callback`;

@@ -176,20 +176,22 @@ async function pruneExpiredMetaOAuthRows() {
   }
 }
 
+import { getEnv } from './env';
+
 export function getMetaConfig(requireSecret: boolean, req?: any) {
   const appId =
-    process.env.META_APP_ID?.trim() ||
-    process.env.FACEBOOK_APP_ID?.trim() ||
-    process.env.INSTAGRAM_APP_ID?.trim();
+    getEnv('META_APP_ID') ||
+    getEnv('FACEBOOK_APP_ID') ||
+    getEnv('INSTAGRAM_APP_ID');
 
   const appSecret =
-    process.env.META_APP_SECRET?.trim() ||
-    process.env.FACEBOOK_APP_SECRET?.trim() ||
-    process.env.INSTAGRAM_APP_SECRET?.trim();
+    getEnv('META_APP_SECRET') ||
+    getEnv('FACEBOOK_APP_SECRET') ||
+    getEnv('INSTAGRAM_APP_SECRET');
 
   const loginConfigId =
-    process.env.META_LOGIN_CONFIG_ID?.trim() ||
-    process.env.FACEBOOK_LOGIN_CONFIG_ID?.trim() ||
+    getEnv('META_LOGIN_CONFIG_ID') ||
+    getEnv('FACEBOOK_LOGIN_CONFIG_ID') ||
     '';
 
   const redirectUri = getConfiguredMetaRedirectUri(req);
