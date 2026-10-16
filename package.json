@@ -16,6 +16,8 @@
     "build:cloudflare": "prisma generate && opennextjs-cloudflare build",
     "preview:cloudflare": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "deploy:cloudflare": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+    "deploy:stage": "npm run deploy:cloudflare",
+    "deploy:production": "npm run build:cloudflare && npx wrangler deploy --config wrangler.production.jsonc",
     "deploy": "npm run deploy:cloudflare"
   },
   "dependencies": {
