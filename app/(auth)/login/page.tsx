@@ -26,7 +26,15 @@ export default function LoginPage() {
         body: JSON.stringify({ email, password, rememberMe }),
       });
 
-      const data = await res.json();
+      let data: any = {};
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        data = await res.json();
+      } else {
+        const text = await res.text();
+        console.warn('Non-JSON response received from /api/auth/login:', text);
+        throw new Error(res.ok ? 'Unexpected response format from server.' : `Server error (${res.status}). Please try again.`);
+      }
 
       if (!res.ok) {
         throw new Error(data.error || 'Login failed');
@@ -49,18 +57,25 @@ export default function LoginPage() {
     setError('');
 
     try {
-      let res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: 'demo@socialos.dev',
-          password: 'demo123456',
-          rememberMe: true,
-        }),
-      });
+      const attemptLogin = async () => {
+        const r = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: 'demo@socialos.dev',
+            password: 'demo123456',
+            rememberMe: true,
+          }),
+        });
+        const cType = r.headers.get('content-type') || '';
+        const d = cType.includes('application/json') ? await r.json() : {};
+        return { ok: r.ok, status: r.status, data: d };
+      };
+
+      let res = await attemptLogin();
 
       if (!res.ok) {
-        await fetch('/api/auth/signup', {
+        const signupRes = await fetch('/api/auth/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -72,22 +87,20 @@ export default function LoginPage() {
           }),
         });
 
-        await fetch('/api/seed', { method: 'POST' });
+        if (signupRes.ok) {
+          try {
+            await fetch('/api/seed', { method: 'POST' });
+          } catch {}
+        }
 
-        res = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: 'demo@socialos.dev',
-            password: 'demo123456',
-            rememberMe: true,
-          }),
-        });
+        res = await attemptLogin();
       }
 
       if (res.ok) {
         router.push('/dashboard');
         router.refresh();
+      } else {
+        throw new Error(res.data?.error || 'Demo login failed');
       }
     } catch (err: any) {
       setError(err.message || 'Demo initialization failed');

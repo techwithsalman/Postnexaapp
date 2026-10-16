@@ -34,7 +34,15 @@ export default function SignupPage() {
         body: JSON.stringify({ firstName, lastName, email, password, confirmPassword }),
       });
 
-      const data = await res.json();
+      let data: any = {};
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        data = await res.json();
+      } else {
+        const text = await res.text();
+        console.warn('Non-JSON response from /api/auth/signup:', text);
+        throw new Error(res.ok ? 'Unexpected response from server' : `Server error (${res.status}). Please try again.`);
+      }
 
       if (!res.ok) {
         throw new Error(data.error || 'Signup failed');

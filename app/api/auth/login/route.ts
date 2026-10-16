@@ -6,11 +6,14 @@ import { getRateLimit } from '@/lib/rate-limit';
 
 export async function POST(req: NextRequest) {
   try {
-    const ip = req.headers.get('x-forwarded-for') || 'unknown';
-    const rateLimit = getRateLimit(`login_${ip}`, 5, 60 * 1000);
-    if (!rateLimit.success) return NextResponse.json({ error: 'Too many attempts, try again later.' }, { status: 429 });
+    const rawIp = req.headers.get('x-forwarded-for') || req.headers.get('cf-connecting-ip') || 'unknown';
+    const ip = rawIp.split(',')[0].trim();
+    const rateLimit = getRateLimit(`login_${ip}`, 10, 60 * 1000);
+    if (!rateLimit.success) {
+      return NextResponse.json({ error: 'Too many attempts, please try again later.' }, { status: 429 });
+    }
 
-    const { email, password, rememberMe } = await req.json();
+    const { email, password, rememberMe = false } = await req.json();
 
     if (!email || !password) {
       return NextResponse.json({ error: 'Email and password are required.' }, { status: 400 });
@@ -45,14 +48,39 @@ export async function POST(req: NextRequest) {
       user.systemRole = 'SUPER_ADMIN';
     }
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: updateData,
-    });
+    try {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: updateData,
+      });
+    } catch (updateErr) {
+      console.warn('Non-fatal: Failed to update user lastActiveAt:', updateErr);
+    }
 
-    const primaryWorkspace = user.workspaces[0]?.workspace;
+    let primaryWorkspace: any = user.workspaces[0]?.workspace;
     if (!primaryWorkspace) {
-      return NextResponse.json({ error: 'No workspace found for this user.' }, { status: 500 });
+      const memberRecord = await prisma.workspaceMember.findFirst({
+        where: { userId: user.id },
+        include: { workspace: true },
+      });
+      primaryWorkspace = memberRecord?.workspace;
+    }
+
+    if (!primaryWorkspace) {
+      const defaultWsSlug = `${(user.firstName || 'user').toLowerCase().replace(/[^a-z0-9]/g, '')}-workspace-${Math.random().toString(36).substring(2, 6)}`;
+      primaryWorkspace = await prisma.workspace.create({
+        data: {
+          name: `${user.firstName || 'My'}'s Workspace`,
+          slug: defaultWsSlug,
+          plan: 'FREE',
+          members: {
+            create: {
+              userId: user.id,
+              role: 'OWNER',
+            },
+          },
+        },
+      });
     }
 
     const token = signSessionToken({
@@ -75,17 +103,28 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    const isRememberMe = Boolean(rememberMe);
+    const sessionMaxAge = isRememberMe ? 60 * 60 * 24 * 30 : 60 * 60 * 24 * 7;
+
     response.cookies.set(AUTH_COOKIE_NAME, token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: rememberMe ? 60 * 60 * 24 * 30 : 60 * 60 * 24 * 7, // 30 days or 7 days
+      maxAge: sessionMaxAge,
     });
 
     return response;
   } catch (error: any) {
     console.error('Login Error:', error);
-    return NextResponse.json({ error: error.message || 'Internal server error.' }, { status: 500 });
+    return new NextResponse(
+      JSON.stringify({ error: error?.message || 'Internal server error.' }),
+      {
+        status: 500,
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      }
+    );
   }
 }

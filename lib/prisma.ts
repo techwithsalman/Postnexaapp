@@ -54,23 +54,36 @@ export function getDatabaseUrl(): string {
   return sanitizeDatabaseUrl(envUrl);
 }
 
-function createPrismaClient(): PrismaClient {
+export function getCloudflareStore(): any {
+  try {
+    const g = globalThis as any;
+    const cfSymbol = Symbol.for('__cloudflare-context__');
+    return g[cfSymbol] || g.__cf_context__ || null;
+  } catch {
+    return null;
+  }
+}
+
+function createPrismaClient(cfStore?: any): PrismaClient {
   const envUrl = getDatabaseUrl();
   const isPostgres = envUrl.startsWith('postgres://') || envUrl.startsWith('postgresql://');
-  const isCloudflare = typeof (globalThis as any).WebSocketPair !== 'undefined' || process.env.NEXT_RUNTIME === 'edge';
+  const isCloudflare = typeof (globalThis as any).WebSocketPair !== 'undefined' || process.env.NEXT_RUNTIME === 'edge' || Boolean(cfStore);
 
   if (isPostgres || isCloudflare) {
     if (!envUrl) {
       throw new Error('DATABASE_URL is not set or not accessible in Cloudflare Worker environment.');
     }
     const connectionString = envUrl;
-    let pool = global._neonPool;
-    if (!pool) {
+    let pool: Pool;
+    if (cfStore) {
       pool = new Pool({ connectionString });
-      if (process.env.NODE_ENV !== 'production') {
-        global._neonPool = pool;
+    } else {
+      if (!global._neonPool) {
+        global._neonPool = new Pool({ connectionString });
       }
+      pool = global._neonPool;
     }
+
     const adapter = new PrismaNeon(pool);
     const ClientConstructor = isCloudflare ? (PrismaClientWasm as unknown as typeof PrismaClientDefault) : PrismaClientDefault;
     return new ClientConstructor({
@@ -99,6 +112,14 @@ function createPrismaClient(): PrismaClient {
 let _clientInstance: PrismaClient | null = null;
 
 export function getClient(): PrismaClient {
+  const cfStore = getCloudflareStore();
+  if (cfStore) {
+    if (!cfStore._prismaClient) {
+      cfStore._prismaClient = createPrismaClient(cfStore);
+    }
+    return cfStore._prismaClient;
+  }
+
   if (global.prisma) {
     return global.prisma;
   }

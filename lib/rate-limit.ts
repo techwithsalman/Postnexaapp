@@ -16,15 +16,15 @@ export function getRateLimit(key: string, limit: number, windowMs: number): { su
   record.count += 1;
   cache.set(key, record);
   
+  // Lazy cleanup if cache grows large to prevent memory growth without running background timers
+  if (cache.size > 500) {
+    for (const [k, v] of cache.entries()) {
+      if (now > v.expiresAt) {
+        cache.delete(k);
+      }
+    }
+  }
+
   return { success: true, limit, remaining: limit - record.count };
 }
 
-// Clean up old entries periodically to prevent memory leaks in long-lived serverless isolates
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, value] of cache.entries()) {
-    if (now > value.expiresAt) {
-      cache.delete(key);
-    }
-  }
-}, 60000);

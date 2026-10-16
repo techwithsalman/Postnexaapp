@@ -67,45 +67,41 @@ export async function POST(req: Request) {
 
     
     console.log('[BULK_POSTS] REQUEST_RECEIVED', { itemCount: items.length });
-    const createdPosts = await prisma.$transaction(async (tx) => {
-  
-      const posts = [];
-      for (const item of items) {
-        const {
-          mediaAssetId,
-          masterCaption,
-          scheduledFor,
-          timezone,
-          platformSettings,
-        } = item;
+    const createdPosts = [];
+    for (const item of items) {
+      const {
+        mediaAssetId,
+        masterCaption,
+        scheduledFor,
+        timezone,
+        platformSettings,
+      } = item;
 
-        const contentPost = await tx.contentPost.create({
-          data: {
-            workspaceId: session.workspaceId,
-            userId: session.userId,
-            masterCaption: masterCaption || '',
-            status: 'SCHEDULED',
-            scheduledFor: new Date(scheduledFor),
-            timezone: timezone || 'UTC',
-            mediaAssetId: mediaAssetId || null,
-            platformPosts: {
-              create: platformSettings.map((plat: any) => ({
-                socialAccountId: plat.socialAccountId,
-                platform: plat.platform,
-                customCaption: plat.customCaption,
-                hashtags: plat.hashtags || '',
-                contentType: plat.contentType || 'POST',
-                visibility: plat.visibility || 'PUBLIC',
-                metadata: JSON.stringify(plat.metadata || {}),
-                status: 'SCHEDULED',
-              })),
-            },
+      const contentPost = await prisma.contentPost.create({
+        data: {
+          workspaceId: session.workspaceId,
+          userId: session.userId,
+          masterCaption: masterCaption || '',
+          status: 'SCHEDULED',
+          scheduledFor: new Date(scheduledFor),
+          timezone: timezone || 'UTC',
+          mediaAssetId: mediaAssetId || null,
+          platformPosts: {
+            create: platformSettings.map((plat: any) => ({
+              socialAccountId: plat.socialAccountId,
+              platform: plat.platform,
+              customCaption: plat.customCaption,
+              hashtags: plat.hashtags || '',
+              contentType: plat.contentType || 'POST',
+              visibility: plat.visibility || 'PUBLIC',
+              metadata: JSON.stringify(plat.metadata || {}),
+              status: 'SCHEDULED',
+            })),
           },
-        });
-        posts.push(contentPost);
-      }
-      return posts;
-    });
+        },
+      });
+      createdPosts.push(contentPost);
+    }
 
     // Record usage for the number of scheduled posts
     for (let i = 0; i < createdPosts.length; i++) {

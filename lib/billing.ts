@@ -618,45 +618,41 @@ export async function recordManualPaymentAndActivatePlan(input: {
   const periodEnd = new Date(now);
   periodEnd.setMonth(periodEnd.getMonth() + months);
 
-  const result = await prisma.$transaction(async (tx) => {
-    const payment = await tx.paymentTransaction.create({
-      data: {
-        workspaceId: input.workspaceId,
-        planId: plan.id,
-        amount: input.amount,
-        currency: input.currency,
-        provider: input.provider,
-        reference: input.reference || null,
-        status: 'PAID',
-        paidAt: now,
-        notes: input.notes || null,
-        createdByAdminId: input.adminUserId,
-      },
-    });
-
-    const subscription = await tx.subscription.create({
-      data: {
-        workspaceId: input.workspaceId,
-        planId: plan.id,
-        planTier: plan.code,
-        status: 'ACTIVE',
-        source: 'MANUAL',
-        startedAt: now,
-        currentPeriodStart: now,
-        currentPeriodEnd: periodEnd,
-        cancelAtPeriodEnd: false,
-      },
-    });
-
-    await tx.workspace.update({
-      where: { id: input.workspaceId },
-      data: { plan: plan.code },
-    });
-
-    return { payment, subscription };
+  const payment = await prisma.paymentTransaction.create({
+    data: {
+      workspaceId: input.workspaceId,
+      planId: plan.id,
+      amount: input.amount,
+      currency: input.currency,
+      provider: input.provider,
+      reference: input.reference || null,
+      status: 'PAID',
+      paidAt: now,
+      notes: input.notes || null,
+      createdByAdminId: input.adminUserId,
+    },
   });
 
-  return { plan, ...result };
+  const subscription = await prisma.subscription.create({
+    data: {
+      workspaceId: input.workspaceId,
+      planId: plan.id,
+      planTier: plan.code,
+      status: 'ACTIVE',
+      source: 'MANUAL',
+      startedAt: now,
+      currentPeriodStart: now,
+      currentPeriodEnd: periodEnd,
+      cancelAtPeriodEnd: false,
+    },
+  });
+
+  await prisma.workspace.update({
+    where: { id: input.workspaceId },
+    data: { plan: plan.code },
+  });
+
+  return { plan, payment, subscription };
 }
 
 export function serializeEntitlements(entitlements: Awaited<ReturnType<typeof getWorkspaceEntitlements>>) {
