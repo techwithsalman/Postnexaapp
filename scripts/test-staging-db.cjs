@@ -21,16 +21,9 @@ async function runStagingDbInspection() {
     }
   }
 
-  if (!rawUrl && fs.existsSync(envPath)) {
-    const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
-    if (parsed.DATABASE_URL) {
-      envFileUsed = '.env (fallback)';
-      rawUrl = parsed.DATABASE_URL;
-    }
-  }
-
   if (!rawUrl) {
-    console.error('❌ ERROR: No DATABASE_URL found.');
+    console.error('❌ ERROR: No DATABASE_URL found in .env.staging.local.');
+    console.error('This test strictly enforces loading exclusively from .env.staging.local.');
     console.error('Please configure .env.staging.local with:');
     console.error('DATABASE_URL="postgresql://user:password@ep-...neon.tech/dbname?sslmode=require"\n');
     process.exit(1);
