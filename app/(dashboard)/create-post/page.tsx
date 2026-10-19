@@ -289,6 +289,9 @@ export default function CreatePostPage() {
   // Actions loading & status
   const [publishing, setPublishing] = useState(false);
   const [publishSuccess, setPublishSuccess] = useState<any>(null);
+  const [isRefreshingLiveStatus, setIsRefreshingLiveStatus] = useState(false);
+  const resultBannerRef = useRef<HTMLDivElement | null>(null);
+  const lastScrolledResultIdRef = useRef<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
   const [errorSource, setErrorSource] = useState('');
 
@@ -334,6 +337,125 @@ export default function CreatePostPage() {
       window.removeEventListener('error', handleWindowError);
     };
   }, []);
+
+  // Smoothly auto-scroll to the publishing result banner whenever a publish result arrives
+  useEffect(() => {
+    if (publishSuccess && resultBannerRef.current) {
+      const resultKey = publishSuccess.contentPostId || JSON.stringify(publishSuccess.overallStatus);
+      if (lastScrolledResultIdRef.current === resultKey) return;
+      lastScrolledResultIdRef.current = resultKey;
+
+      const timer = setTimeout(() => {
+        if (resultBannerRef.current) {
+          resultBannerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+          const rect = resultBannerRef.current.getBoundingClientRect();
+          const headerOffset = 100; // 80px sticky header + 20px padding
+          if (rect.top < headerOffset - 10 || rect.top > headerOffset + 60) {
+            const targetY = window.scrollY + rect.top - headerOffset;
+            window.scrollTo({ top: Math.max(0, targetY), behavior: 'smooth' });
+          }
+        }
+      }, 80);
+
+      return () => clearTimeout(timer);
+    }
+  }, [publishSuccess]);
+
+  // Auto-poll live status for asynchronously processing posts (e.g. TikTok)
+  useEffect(() => {
+    if (!publishSuccess || publishSuccess.overallStatus !== 'PROCESSING') return;
+    const postId = publishSuccess.contentPostId;
+    if (!postId) return;
+
+    let checkCount = 0;
+    const maxChecks = 6;
+    const interval = setInterval(async () => {
+      checkCount++;
+      try {
+        const res = await fetch(`/api/posts/${postId}/refresh-status`, { method: 'POST' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.success && data.post) {
+            if (data.post.status === 'PUBLISHED') {
+              setPublishSuccess((prev: any) => ({
+                ...prev,
+                overallStatus: 'PUBLISHED',
+                platformResults: data.post.platformPosts.map((p: any) => ({
+                  platformPostId: p.id,
+                  platform: p.platform,
+                  status: p.status,
+                  statusMessage: p.errorMessage || (p.status === 'PUBLISHED' ? 'Publicly published on TikTok' : undefined),
+                  externalPostUrl: p.externalPostUrl,
+                })),
+              }));
+              setMasterCaption('');
+              setMediaFile(null);
+              setPlatformSettings(createDefaultPlatformSettings());
+              setSyncCaptions(true);
+              clearInterval(interval);
+            } else if (data.post.status === 'FAILED') {
+              setPublishSuccess((prev: any) => ({
+                ...prev,
+                overallStatus: 'FAILED',
+                platformResults: data.post.platformPosts.map((p: any) => ({
+                  platformPostId: p.id,
+                  platform: p.platform,
+                  status: p.status,
+                  errorMessage: p.errorMessage,
+                  externalPostUrl: p.externalPostUrl,
+                })),
+              }));
+              clearInterval(interval);
+            }
+          }
+        }
+      } catch (e) {
+        console.error('[Live Status Poll Error]', e);
+      }
+      if (checkCount >= maxChecks) {
+        clearInterval(interval);
+      }
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [publishSuccess?.overallStatus, publishSuccess?.contentPostId]);
+
+  // Manual status check handler
+  const handleManualStatusCheck = async () => {
+    if (!publishSuccess?.contentPostId || isRefreshingLiveStatus) return;
+    setIsRefreshingLiveStatus(true);
+    try {
+      const res = await fetch(`/api/posts/${publishSuccess.contentPostId}/refresh-status`, { method: 'POST' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && data.post) {
+          setPublishSuccess((prev: any) => ({
+            ...prev,
+            overallStatus: data.post.status,
+            platformResults: data.post.platformPosts.map((p: any) => ({
+              platformPostId: p.id,
+              platform: p.platform,
+              status: p.status,
+              statusMessage: data.post.status === 'PUBLISHED' ? 'Publicly published on TikTok' : (p.errorMessage || undefined),
+              errorMessage: p.status === 'FAILED' ? p.errorMessage : undefined,
+              externalPostUrl: p.externalPostUrl,
+            })),
+          }));
+          if (data.post.status === 'PUBLISHED') {
+            setMasterCaption('');
+            setMediaFile(null);
+            setPlatformSettings(createDefaultPlatformSettings());
+            setSyncCaptions(true);
+          }
+        }
+      }
+    } catch (err: any) {
+      console.error('[Manual Status Check Error]', err);
+    } finally {
+      setIsRefreshingLiveStatus(false);
+    }
+  };
 
   const [scheduleError, setScheduleError] = useState('');
   const [composerHydrated, setComposerHydrated] = useState(false);
@@ -426,6 +548,12 @@ export default function CreatePostPage() {
             'PUBLIC',
         };
       });
+
+      if (nextSettings.TIKTOK?.visibility === 'SELF_ONLY' || nextSettings.TIKTOK?.visibility === 'PRIVATE') {
+        nextSettings.TIKTOK.allowComments = false;
+        nextSettings.TIKTOK.allowDuet = false;
+        nextSettings.TIKTOK.allowStitch = false;
+      }
 
       const allPlatformCaptionsMatchMaster = post.platformPosts.every(
         (platformPost) =>
@@ -665,6 +793,24 @@ export default function CreatePostPage() {
       if (platform === 'YOUTUBE') {
         if (key === 'youtubeTitle') platState.youtubeTitleManualOverride = true;
         if (key === 'caption') platState.youtubeDescManualOverride = true;
+      }
+
+      if (platform === 'TIKTOK' && key === 'visibility') {
+        if (value === 'SELF_ONLY') {
+          platState.allowComments = false;
+          platState.allowDuet = false;
+          platState.allowStitch = false;
+        } else {
+          platState.allowComments = true;
+          platState.allowDuet = true;
+          platState.allowStitch = true;
+        }
+      }
+
+      if (platform === 'TIKTOK' && platState.visibility === 'SELF_ONLY') {
+        if (key === 'allowComments' || key === 'allowDuet' || key === 'allowStitch') {
+          platState[key] = false;
+        }
       }
       
       return {
@@ -1113,7 +1259,9 @@ export default function CreatePostPage() {
         {/* Publishing Result Status Banner */}
         {publishSuccess && (
           <div
-            className={`p-6 rounded-3xl border shadow-sm ${
+            ref={resultBannerRef}
+            id="publishing-result-banner"
+            className={`scroll-mt-28 p-6 rounded-3xl border shadow-sm ${
               publishSuccess.overallStatus === 'FAILED'
                 ? 'bg-rose-50 border-rose-200 text-rose-950'
                 : publishSuccess.overallStatus === 'PARTIALLY_FAILED'
@@ -1125,7 +1273,7 @@ export default function CreatePostPage() {
                 : 'bg-emerald-50 border-emerald-200 text-emerald-950'
             }`}
           >
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-3">
               <div className="flex items-center gap-3">
                 {publishSuccess.overallStatus === 'FAILED' ? (
                   <AlertCircle className="w-6 h-6 text-rose-600" />
@@ -1146,31 +1294,46 @@ export default function CreatePostPage() {
                     : publishSuccess.overallStatus === 'RETRYING'
                     ? 'Publishing Encountered Platform Error (Retry Scheduled)'
                     : publishSuccess.overallStatus === 'PROCESSING'
-                    ? 'Uploaded to Creator Inbox / Processing'
+                    ? (publishSuccess.platformResults?.some((r: any) => r.status === 'INBOX_DRAFT')
+                        ? 'Uploaded to Creator Inbox'
+                        : 'Video Processing on Platform')
                     : 'Publishing Completed'}
                 </h4>
               </div>
-              <button
-                onClick={() => {
-                  setPublishSuccess(null);
-                  router.push(publishSuccess.overallStatus === 'RETRYING' ? '/scheduled' : '/published');
-                }}
-                className={`text-xs md:text-sm hover:underline font-bold ${
-                  publishSuccess.overallStatus === 'FAILED'
-                    ? 'text-rose-700'
-                    : publishSuccess.overallStatus === 'PARTIALLY_FAILED'
-                    ? 'text-amber-700'
-                    : publishSuccess.overallStatus === 'RETRYING'
-                    ? 'text-amber-700'
-                    : publishSuccess.overallStatus === 'PROCESSING'
-                    ? 'text-[#F16A21]'
-                    : 'text-emerald-700'
-                }`}
-              >
-                {publishSuccess.overallStatus === 'RETRYING'
-                  ? 'View in Scheduled / Retrying Posts →'
-                  : 'View in Published Posts →'}
-              </button>
+              <div className="flex items-center gap-3">
+                {publishSuccess.overallStatus === 'PROCESSING' && (
+                  <button
+                    type="button"
+                    onClick={handleManualStatusCheck}
+                    disabled={isRefreshingLiveStatus}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-100 hover:bg-orange-200 text-[#F16A21] text-xs font-bold transition-colors disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingLiveStatus ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshingLiveStatus ? 'Checking Status...' : 'Check Live Status'}</span>
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    setPublishSuccess(null);
+                    router.push(publishSuccess.overallStatus === 'RETRYING' ? '/scheduled' : '/published');
+                  }}
+                  className={`text-xs md:text-sm hover:underline font-bold ${
+                    publishSuccess.overallStatus === 'FAILED'
+                      ? 'text-rose-700'
+                      : publishSuccess.overallStatus === 'PARTIALLY_FAILED'
+                      ? 'text-amber-700'
+                      : publishSuccess.overallStatus === 'RETRYING'
+                      ? 'text-amber-700'
+                      : publishSuccess.overallStatus === 'PROCESSING'
+                      ? 'text-[#F16A21]'
+                      : 'text-emerald-700'
+                  }`}
+                >
+                  {publishSuccess.overallStatus === 'RETRYING'
+                    ? 'View in Scheduled / Retrying Posts →'
+                    : 'View in Published Posts →'}
+                </button>
+              </div>
             </div>
 
             <div className="space-y-2.5">
@@ -1188,12 +1351,20 @@ export default function CreatePostPage() {
                       className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 ${
                         res.status === 'PUBLISHED'
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : res.status === 'PROCESSING' || res.status === 'INBOX_DRAFT'
+                          : res.status === 'PROCESSING'
                           ? 'bg-orange-50 text-[#F16A21] border border-orange-200'
+                          : res.status === 'INBOX_DRAFT'
+                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                          : res.status === 'RETRYING'
+                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
                           : 'bg-rose-50 text-rose-700 border border-rose-200'
                       }`}
                     >
-                      {res.status === 'INBOX_DRAFT' ? 'CREATOR INBOX DRAFT' : res.status}
+                      {res.status === 'INBOX_DRAFT'
+                        ? 'CREATOR INBOX DRAFT'
+                        : res.status === 'PROCESSING'
+                        ? 'PROCESSING VIDEO'
+                        : res.status}
                     </span>
                     {(res.statusMessage || res.errorMessage) && (
                       <span
@@ -1768,33 +1939,48 @@ export default function CreatePostPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-6 pt-2 text-sm text-slate-700">
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={platformSettings.TIKTOK?.allowComments}
-                        onChange={(e) => updatePlatformSetting('TIKTOK', 'allowComments', e.target.checked)}
-                        className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21]"
-                      />
-                      <span>Allow Comments</span>
-                    </label>
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={platformSettings.TIKTOK?.allowDuet}
-                        onChange={(e) => updatePlatformSetting('TIKTOK', 'allowDuet', e.target.checked)}
-                        className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21]"
-                      />
-                      <span>Allow Duet</span>
-                    </label>
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={platformSettings.TIKTOK?.allowStitch}
-                        onChange={(e) => updatePlatformSetting('TIKTOK', 'allowStitch', e.target.checked)}
-                        className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21]"
-                      />
-                      <span>Allow Stitch</span>
-                    </label>
+                    {(() => {
+                      const isTikTokSelfOnly = platformSettings.TIKTOK?.visibility === 'SELF_ONLY';
+                      return (
+                        <>
+                          <label className={`flex items-center gap-2.5 ${isTikTokSelfOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
+                            <input
+                              type="checkbox"
+                              disabled={isTikTokSelfOnly}
+                              checked={isTikTokSelfOnly ? false : !!platformSettings.TIKTOK?.allowComments}
+                              onChange={(e) => updatePlatformSetting('TIKTOK', 'allowComments', e.target.checked)}
+                              className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
+                            />
+                            <span>Allow Comments</span>
+                          </label>
+                          <label className={`flex items-center gap-2.5 ${isTikTokSelfOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
+                            <input
+                              type="checkbox"
+                              disabled={isTikTokSelfOnly}
+                              checked={isTikTokSelfOnly ? false : !!platformSettings.TIKTOK?.allowDuet}
+                              onChange={(e) => updatePlatformSetting('TIKTOK', 'allowDuet', e.target.checked)}
+                              className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
+                            />
+                            <span>Allow Duet</span>
+                          </label>
+                          <label className={`flex items-center gap-2.5 ${isTikTokSelfOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
+                            <input
+                              type="checkbox"
+                              disabled={isTikTokSelfOnly}
+                              checked={isTikTokSelfOnly ? false : !!platformSettings.TIKTOK?.allowStitch}
+                              onChange={(e) => updatePlatformSetting('TIKTOK', 'allowStitch', e.target.checked)}
+                              className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
+                            />
+                            <span>Allow Stitch</span>
+                          </label>
+                          {isTikTokSelfOnly && (
+                            <p className="w-full text-xs text-slate-500 font-medium -mt-2">
+                              TikTok automatically disables interactions (comments, duet, stitch) for Private (Self Only) videos.
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
               )}

@@ -162,17 +162,32 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     });
 
     await prisma.platformPost.createMany({
-      data: uniquePlatformSettings.map((p: any) => ({
-        contentPostId: params.id,
-        socialAccountId: p.socialAccountId,
-        platform: p.platform,
-        customCaption: p.customCaption || null,
-        hashtags: p.hashtags || null,
-        contentType: p.contentType || 'POST',
-        visibility: p.visibility || 'PUBLIC',
-        metadata: p.metadata ? JSON.stringify(p.metadata) : null,
-        status: nextStatus === 'PROCESSING' ? 'QUEUED' : nextStatus,
-      })),
+      data: uniquePlatformSettings.map((p: any) => {
+        let metadataObj: any = p.metadata;
+        if (typeof metadataObj === 'string') {
+          try { metadataObj = JSON.parse(metadataObj); } catch { metadataObj = {}; }
+        } else if (!metadataObj) {
+          metadataObj = {};
+        }
+
+        if (p.platform === 'TIKTOK' && (p.visibility === 'SELF_ONLY' || p.visibility === 'PRIVATE')) {
+          metadataObj.allowComments = false;
+          metadataObj.allowDuet = false;
+          metadataObj.allowStitch = false;
+        }
+
+        return {
+          contentPostId: params.id,
+          socialAccountId: p.socialAccountId,
+          platform: p.platform,
+          customCaption: p.customCaption || null,
+          hashtags: p.hashtags || null,
+          contentType: p.contentType || 'POST',
+          visibility: p.visibility || 'PUBLIC',
+          metadata: JSON.stringify(metadataObj),
+          status: nextStatus === 'PROCESSING' ? 'QUEUED' : nextStatus,
+        };
+      }),
     });
 
     const post = await prisma.contentPost.findUnique({

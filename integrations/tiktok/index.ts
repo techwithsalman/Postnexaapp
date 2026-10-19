@@ -359,15 +359,20 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         }
       }
 
+      const isSelfOnly = requestedPrivacy === 'SELF_ONLY';
+      const disableComment = isSelfOnly || !!creatorInfo?.commentDisabled || !(payload.metadata?.allowComments ?? true);
+      const disableDuet = isSelfOnly || !!creatorInfo?.duetDisabled || !(payload.metadata?.allowDuet ?? true);
+      const disableStitch = isSelfOnly || !!creatorInfo?.stitchDisabled || !(payload.metadata?.allowStitch ?? true);
+
       let requestBody: any = isInboxDraft
         ? { source_info: sourceInfo }
         : {
             post_info: {
               title: `${payload.caption} ${payload.hashtags || ''}`.trim(),
               privacy_level: requestedPrivacy,
-              disable_comment: !(payload.metadata?.allowComments ?? true),
-              disable_duet: !(payload.metadata?.allowDuet ?? true),
-              disable_stitch: !(payload.metadata?.allowStitch ?? true),
+              disable_comment: disableComment,
+              disable_duet: disableDuet,
+              disable_stitch: disableStitch,
             },
             source_info: sourceInfo,
           };
@@ -499,8 +504,8 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
       let publicPostId = null;
       let failReason = null;
 
-      for (let attempt = 0; attempt < 5; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
 
         const statusRes = await fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
           method: 'POST',
@@ -517,11 +522,12 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
           publicPostId = statusData.data.public_post_id || statusData.data.video_id;
           failReason = statusData.data.fail_reason;
 
+          // Break immediately on terminal statuses.
+          // Do NOT break on 'PROCESSING_UPLOAD' or 'PROCESSING_DOWNLOAD' — these are active intermediate processing states.
           if (
             pollStatus === 'SUCCESS' ||
             pollStatus === 'PUBLISHED' ||
             pollStatus === 'SEND_TO_USER_INBOX' ||
-            pollStatus === 'PROCESSING_UPLOAD' ||
             pollStatus === 'FAILED'
           ) {
             break;

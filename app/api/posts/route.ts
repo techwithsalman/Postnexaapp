@@ -289,16 +289,31 @@ export async function POST(req: NextRequest) {
         timezone: timezone || WORKSPACE_TIMEZONE,
         mediaAssetId: mediaAssetId || null,
         platformPosts: {
-          create: uniquePlatformSettings.map((p: any) => ({
-            socialAccountId: p.socialAccountId,
-            platform: p.platform,
-            customCaption: p.customCaption || null,
-            hashtags: p.hashtags || null,
-            contentType: p.contentType || 'POST',
-            visibility: p.visibility || 'PUBLIC',
-            metadata: p.metadata ? JSON.stringify(p.metadata) : null,
-            status: initialStatus === 'PROCESSING' ? 'QUEUED' : initialStatus,
-          })),
+          create: uniquePlatformSettings.map((p: any) => {
+            let metadataObj: any = p.metadata;
+            if (typeof metadataObj === 'string') {
+              try { metadataObj = JSON.parse(metadataObj); } catch { metadataObj = {}; }
+            } else if (!metadataObj) {
+              metadataObj = {};
+            }
+
+            if (p.platform === 'TIKTOK' && (p.visibility === 'SELF_ONLY' || p.visibility === 'PRIVATE')) {
+              metadataObj.allowComments = false;
+              metadataObj.allowDuet = false;
+              metadataObj.allowStitch = false;
+            }
+
+            return {
+              socialAccountId: p.socialAccountId,
+              platform: p.platform,
+              customCaption: p.customCaption || null,
+              hashtags: p.hashtags || null,
+              contentType: p.contentType || 'POST',
+              visibility: p.visibility || 'PUBLIC',
+              metadata: JSON.stringify(metadataObj),
+              status: initialStatus === 'PROCESSING' ? 'QUEUED' : initialStatus,
+            };
+          }),
         },
       },
       include: {
