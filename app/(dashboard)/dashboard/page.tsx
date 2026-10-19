@@ -30,55 +30,81 @@ export default async function DashboardPage() {
   const workspaceId = user.activeWorkspace.id;
   const workspaceTimezone = user.activeWorkspace.timezone || WORKSPACE_TIMEZONE;
 
-  // Query database statistics & records
-  const [
-    connectedAccountsCount,
-    scheduledPostsCount,
-    publishedPostsCount,
-    failedPostsCount,
-    draftsCount,
-    connectedAccounts,
-    upcomingPosts,
-    recentActivity,
-  ] = await Promise.all([
-    prisma.socialAccount.count({
-      where: { workspaceId, status: 'CONNECTED' },
-    }),
-    prisma.contentPost.count({
-      where: { workspaceId, status: 'SCHEDULED' },
-    }),
-    prisma.contentPost.count({
-      where: { workspaceId, status: { in: ['PUBLISHED', 'INBOX_DRAFT', 'PARTIALLY_FAILED'] } },
-    }),
-    prisma.contentPost.count({
-      where: { workspaceId, status: 'FAILED' },
-    }),
-    prisma.contentPost.count({
-      where: { workspaceId, status: 'DRAFT' },
-    }),
-    prisma.socialAccount.findMany({
-      where: { workspaceId },
-      orderBy: { createdAt: 'asc' },
-    }),
-    prisma.contentPost.findMany({
-      where: { workspaceId, status: 'SCHEDULED' },
-      include: {
-        mediaAsset: true,
-        platformPosts: {
-          include: {
-            socialAccount: true,
+  // Resilient state tracking
+  let queryError = false;
+
+  let connectedAccountsCount = 0;
+  let scheduledPostsCount = 0;
+  let publishedPostsCount = 0;
+  let failedPostsCount = 0;
+  let draftsCount = 0;
+  let connectedAccounts: any[] = [];
+  let upcomingPosts: any[] = [];
+  let recentActivity: any[] = [];
+
+  try {
+    // Optimized: 4 queries instead of 8 parallel queries.
+    // GroupBy combines all post status counts in 1 query.
+    // Connected count is derived from connectedAccounts without an extra count query.
+    const [
+      postCountsGroup,
+      connectedAccountsResult,
+      upcomingPostsResult,
+      recentActivityResult,
+    ] = await Promise.all([
+      prisma.contentPost.groupBy({
+        by: ['status'],
+        where: { workspaceId },
+        _count: { id: true },
+      }),
+      prisma.socialAccount.findMany({
+        where: { workspaceId },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.contentPost.findMany({
+        where: { workspaceId, status: 'SCHEDULED' },
+        include: {
+          mediaAsset: true,
+          platformPosts: {
+            include: {
+              socialAccount: true,
+            },
           },
         },
-      },
-      orderBy: { scheduledFor: 'asc' },
-      take: 5,
-    }),
-    prisma.activityLog.findMany({
-      where: { workspaceId },
-      orderBy: { createdAt: 'desc' },
-      take: 6,
-    }),
-  ]);
+        orderBy: { scheduledFor: 'asc' },
+        take: 5,
+      }),
+      prisma.activityLog.findMany({
+        where: { workspaceId },
+        orderBy: { createdAt: 'desc' },
+        take: 6,
+      }),
+    ]);
+
+    connectedAccounts = connectedAccountsResult || [];
+    connectedAccountsCount = connectedAccounts.filter((acc) => acc.status === 'CONNECTED').length;
+
+    const countsByStatus: Record<string, number> = {};
+    for (const row of (postCountsGroup || [])) {
+      if (row?.status && row?._count) {
+        countsByStatus[row.status] = row._count.id;
+      }
+    }
+
+    scheduledPostsCount = countsByStatus['SCHEDULED'] || 0;
+    publishedPostsCount =
+      (countsByStatus['PUBLISHED'] || 0) +
+      (countsByStatus['INBOX_DRAFT'] || 0) +
+      (countsByStatus['PARTIALLY_FAILED'] || 0);
+    failedPostsCount = countsByStatus['FAILED'] || 0;
+    draftsCount = countsByStatus['DRAFT'] || 0;
+
+    upcomingPosts = upcomingPostsResult || [];
+    recentActivity = recentActivityResult || [];
+  } catch (err: any) {
+    console.error('[DashboardPage] Failed to fetch workspace statistics:', err);
+    queryError = true;
+  }
 
   const allSupportedPlatforms = SUPPORTED_PLATFORM_CONFIGS.map((platform) => ({
     platform: platform.id,
@@ -132,6 +158,31 @@ export default async function DashboardPage() {
           </div>
         </div>
 
+        {/* Database Degradation Warning Banner */}
+        {queryError && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-amber-50/90 border border-amber-200 text-amber-900 shadow-xs">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="p-2 rounded-xl bg-amber-100 text-amber-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-amber-950">
+                  Workspace statistics are temporarily unavailable
+                </p>
+                <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
+                  We could not fetch live post counters from the database right now. Your scheduled posts, social credentials, and media files are completely safe.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 transition-colors shadow-xs"
+            >
+              Retry
+            </Link>
+          </div>
+        )}
+
         {/* Spacious Stat Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 md:gap-5">
           {/* Connected Card */}
@@ -146,9 +197,11 @@ export default async function DashboardPage() {
             </div>
             <div>
               <p className="text-3xl md:text-4xl font-black text-slate-900">
-                {connectedAccountsCount}
+                {queryError ? '—' : connectedAccountsCount}
               </p>
-              <p className="text-xs text-slate-600 mt-1 font-medium">Active channels</p>
+              <p className="text-xs text-slate-600 mt-1 font-medium">
+                {queryError ? 'Unavailable' : 'Active channels'}
+              </p>
             </div>
           </div>
 
@@ -164,9 +217,11 @@ export default async function DashboardPage() {
             </div>
             <div>
               <p className="text-3xl md:text-4xl font-black text-slate-900">
-                {scheduledPostsCount}
+                {queryError ? '—' : scheduledPostsCount}
               </p>
-              <p className="text-xs text-slate-600 mt-1 font-medium">Ready in queue</p>
+              <p className="text-xs text-slate-600 mt-1 font-medium">
+                {queryError ? 'Unavailable' : 'Ready in queue'}
+              </p>
             </div>
           </div>
 
@@ -182,9 +237,11 @@ export default async function DashboardPage() {
             </div>
             <div>
               <p className="text-3xl md:text-4xl font-black text-slate-900">
-                {publishedPostsCount}
+                {queryError ? '—' : publishedPostsCount}
               </p>
-              <p className="text-xs text-slate-600 mt-1 font-medium">Live broadcasts</p>
+              <p className="text-xs text-slate-600 mt-1 font-medium">
+                {queryError ? 'Unavailable' : 'Live broadcasts'}
+              </p>
             </div>
           </div>
 
@@ -200,9 +257,11 @@ export default async function DashboardPage() {
             </div>
             <div>
               <p className="text-3xl md:text-4xl font-black text-slate-900">
-                {failedPostsCount}
+                {queryError ? '—' : failedPostsCount}
               </p>
-              <p className="text-xs text-slate-600 mt-1 font-medium">Needs attention</p>
+              <p className="text-xs text-slate-600 mt-1 font-medium">
+                {queryError ? 'Unavailable' : 'Needs attention'}
+              </p>
             </div>
           </div>
 
@@ -218,9 +277,11 @@ export default async function DashboardPage() {
             </div>
             <div>
               <p className="text-3xl md:text-4xl font-black text-slate-900">
-                {draftsCount}
+                {queryError ? '—' : draftsCount}
               </p>
-              <p className="text-xs text-slate-600 mt-1 font-medium">Unpublished ideas</p>
+              <p className="text-xs text-slate-600 mt-1 font-medium">
+                {queryError ? 'Unavailable' : 'Unpublished ideas'}
+              </p>
             </div>
           </div>
         </div>
@@ -245,96 +306,115 @@ export default async function DashboardPage() {
             </Link>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {allSupportedPlatforms.map((plat) => {
-              const connectedAcc = connectedAccounts.find(
-                (acc) => acc.platform === plat.platform
-              );
-              const hasAccount = !!connectedAcc;
-              const isConnected = hasAccount && connectedAcc.status === 'CONNECTED';
-              const needsReconnect =
-                hasAccount &&
-                (connectedAcc.status === 'EXPIRED' ||
-                  connectedAcc.status === 'NEEDS_RECONNECTION');
+          {queryError ? (
+            <div className="p-6 rounded-2xl border border-dashed border-amber-200 bg-amber-50/50 text-center">
+              <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto mb-2" />
+              <p className="text-sm font-bold text-slate-800">
+                Channel connections preview temporarily unavailable
+              </p>
+              <p className="text-xs text-slate-600 mt-1 max-w-md mx-auto">
+                Your linked social accounts remain safely stored. You can manage and verify accounts in Social Accounts.
+              </p>
+              <Link
+                href="/accounts"
+                className="inline-flex items-center gap-2 mt-4 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 text-xs font-bold shadow-xs transition-colors"
+              >
+                <span>Open Social Accounts</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {allSupportedPlatforms.map((plat) => {
+                const connectedAcc = connectedAccounts.find(
+                  (acc) => acc.platform === plat.platform
+                );
+                const hasAccount = !!connectedAcc;
+                const isConnected = hasAccount && connectedAcc.status === 'CONNECTED';
+                const needsReconnect =
+                  hasAccount &&
+                  (connectedAcc.status === 'EXPIRED' ||
+                    connectedAcc.status === 'NEEDS_RECONNECTION');
 
-              return (
-                <div
-                  key={plat.platform}
-                  className={`p-5 rounded-2xl border transition-all flex flex-col justify-between min-h-[150px] ${
-                    isConnected
-                      ? 'bg-white border-slate-200/90 hover:border-orange-200 shadow-xs hover:shadow-card-hover'
-                      : needsReconnect
-                      ? 'bg-amber-50/60 border-amber-200/80 hover:border-amber-300 shadow-xs'
-                      : 'bg-slate-50/70 border-slate-200/60 opacity-90'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3.5">
-                        <PlatformIcon platform={plat.platform} size={36} className="w-9 h-9 rounded-xl shrink-0" />
-                        <div>
-                          <h3 className="text-base font-bold text-slate-900">
-                            {hasAccount ? connectedAcc.name : plat.name}
-                          </h3>
-                          <p className="text-xs text-slate-600 mt-0.5">
-                            {hasAccount ? `@${connectedAcc.username}` : plat.desc}
-                          </p>
+                return (
+                  <div
+                    key={plat.platform}
+                    className={`p-5 rounded-2xl border transition-all flex flex-col justify-between min-h-[150px] ${
+                      isConnected
+                        ? 'bg-white border-slate-200/90 hover:border-orange-200 shadow-xs hover:shadow-card-hover'
+                        : needsReconnect
+                        ? 'bg-amber-50/60 border-amber-200/80 hover:border-amber-300 shadow-xs'
+                        : 'bg-slate-50/70 border-slate-200/60 opacity-90'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3.5">
+                          <PlatformIcon platform={plat.platform} size={36} className="w-9 h-9 rounded-xl shrink-0" />
+                          <div>
+                            <h3 className="text-base font-bold text-slate-900">
+                              {hasAccount ? connectedAcc.name : plat.name}
+                            </h3>
+                            <p className="text-xs text-slate-600 mt-0.5">
+                              {hasAccount ? `@${connectedAcc.username}` : plat.desc}
+                            </p>
+                          </div>
                         </div>
-                      </div>
 
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${
-                          isConnected
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : needsReconnect
-                            ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                            : 'bg-slate-100 text-slate-600 border border-slate-200'
-                        }`}
-                      >
                         <span
-                          className={`w-2 h-2 rounded-full ${
-                            isConnected ? 'bg-emerald-500' : needsReconnect ? 'bg-amber-500' : 'bg-slate-400'
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${
+                            isConnected
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : needsReconnect
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
                           }`}
-                        />
-                        <span>
-                          {isConnected
-                            ? 'Connected'
-                            : needsReconnect
-                            ? 'Reconnect Required'
-                            : 'Disconnected'}
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              isConnected ? 'bg-emerald-500' : needsReconnect ? 'bg-amber-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          <span>
+                            {isConnected
+                              ? 'Connected'
+                              : needsReconnect
+                              ? 'Reconnect Required'
+                              : 'Disconnected'}
+                          </span>
                         </span>
-                      </span>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end text-xs">
+                      {isConnected ? (
+                        <Link
+                          href="/accounts"
+                          className="text-[#F16A21] hover:text-[#D95610] font-bold transition-colors"
+                        >
+                          Configure &rarr;
+                        </Link>
+                      ) : needsReconnect ? (
+                        <Link
+                          href="/accounts"
+                          className="text-amber-700 hover:text-amber-900 font-bold transition-colors flex items-center gap-1"
+                        >
+                          Reconnect Account &rarr;
+                        </Link>
+                      ) : (
+                        <Link
+                          href="/accounts"
+                          className="text-slate-600 hover:text-slate-900 font-bold transition-colors"
+                        >
+                          Connect &rarr;
+                        </Link>
+                      )}
                     </div>
                   </div>
-
-                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end text-xs">
-                    {isConnected ? (
-                      <Link
-                        href="/accounts"
-                        className="text-[#F16A21] hover:text-[#D95610] font-bold transition-colors"
-                      >
-                        Configure &rarr;
-                      </Link>
-                    ) : needsReconnect ? (
-                      <Link
-                        href="/accounts"
-                        className="text-amber-700 hover:text-amber-900 font-bold transition-colors flex items-center gap-1"
-                      >
-                        Reconnect Account &rarr;
-                      </Link>
-                    ) : (
-                      <Link
-                        href="/accounts"
-                        className="text-slate-600 hover:text-slate-900 font-bold transition-colors"
-                      >
-                        Connect &rarr;
-                      </Link>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Grid: Upcoming Scheduled Posts & Recent Activity */}
@@ -353,12 +433,38 @@ export default async function DashboardPage() {
                   href="/scheduled"
                   className="text-sm font-bold text-[#F16A21] hover:text-[#D95610] flex items-center gap-1.5"
                 >
-                  <span>View Queue ({scheduledPostsCount})</span>
+                  <span>View Queue ({queryError ? '—' : scheduledPostsCount})</span>
                   <ArrowUpRight className="w-4 h-4" />
                 </Link>
               </div>
 
-              {upcomingPosts.length === 0 ? (
+              {queryError ? (
+                <div className="text-center py-12 px-6 border border-dashed border-amber-200 rounded-2xl bg-amber-50/50">
+                  <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto mb-3" />
+                  <p className="text-sm font-bold text-slate-800">
+                    Queue preview temporarily unavailable
+                  </p>
+                  <p className="text-xs text-slate-600 mt-1 max-w-md mx-auto">
+                    Your scheduled posts are safe in the queue engine. You can inspect your broadcast schedule directly in Scheduled Posts or Content Calendar.
+                  </p>
+                  <div className="flex items-center justify-center gap-3 mt-4">
+                    <Link
+                      href="/scheduled"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 text-xs font-bold shadow-xs transition-colors"
+                    >
+                      <span>Scheduled Posts</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </Link>
+                    <Link
+                      href="/create-post"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#F16A21] hover:bg-[#D95610] text-white text-xs font-bold shadow-xs transition-colors"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Compose Post</span>
+                    </Link>
+                  </div>
+                </div>
+              ) : upcomingPosts.length === 0 ? (
                 <div className="text-center py-12 px-6 border border-dashed border-slate-200 rounded-2xl bg-slate-50/50">
                   <Clock className="w-10 h-10 text-slate-400 mx-auto mb-3" />
                   <p className="text-sm font-bold text-slate-800">
@@ -400,11 +506,11 @@ export default async function DashboardPage() {
                         {/* Content Preview & Platform Icons */}
                         <div className="overflow-hidden">
                           <p className="text-sm font-bold text-slate-800 truncate">
-                            {post.masterCaption}
+                            {post.masterCaption || 'Untitled Post'}
                           </p>
                           <div className="flex items-center gap-2.5 mt-1.5">
                             <div className="flex items-center gap-1">
-                              {post.platformPosts.map((p) => (
+                              {(post.platformPosts || []).map((p: any) => (
                                 <PlatformIcon
                                   key={p.id}
                                   platform={p.platform}
@@ -414,7 +520,7 @@ export default async function DashboardPage() {
                               ))}
                             </div>
                             <span className="text-xs text-slate-600 font-semibold">
-                              &bull; {post.platformPosts.length} channel(s)
+                              &bull; {(post.platformPosts || []).length} channel(s)
                             </span>
                           </div>
                         </div>
@@ -471,7 +577,11 @@ export default async function DashboardPage() {
                 </h3>
               </div>
 
-              {recentActivity.length === 0 ? (
+              {queryError ? (
+                <div className="text-center py-12 text-slate-600 text-xs">
+                  Activity logs temporarily unavailable.
+                </div>
+              ) : recentActivity.length === 0 ? (
                 <div className="text-center py-12 text-slate-600 text-xs">
                   No recent activity recorded yet.
                 </div>
@@ -484,17 +594,16 @@ export default async function DashboardPage() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-bold text-[#F16A21] uppercase tracking-wider">
-                          {act.action.replace('_', ' ')}
+                          {String(act.action || 'ACTIVITY').replace(/_/g, ' ')}
                         </span>
                         <span className="text-[10px] text-slate-600 font-medium">
-                          {new Date(act.createdAt).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                          {act.createdAt
+                            ? formatTimeInTimeZone(act.createdAt, workspaceTimezone) || 'Recently'
+                            : 'Recently'}
                         </span>
                       </div>
                       <p className="text-slate-700 mt-1 leading-relaxed break-words [overflow-wrap:anywhere]">
-                        {act.details}
+                        {typeof act.details === 'string' ? act.details : String(act.details || '')}
                       </p>
                     </div>
                   ))}
@@ -511,6 +620,3 @@ export default async function DashboardPage() {
     </AppLayout>
   );
 }
-
-
-
