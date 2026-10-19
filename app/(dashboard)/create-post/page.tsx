@@ -574,9 +574,10 @@ export default function CreatePostPage() {
                 .map((account) => account.id);
             }
 
-            return Array.from(new Set(prev)).filter((accountId) =>
-              validAccountIds.has(accountId)
-            );
+            return Array.from(new Set(prev)).filter((accountId) => {
+              const account = fetchedAccounts.find((a) => a.id === accountId);
+              return account && account.status === 'CONNECTED';
+            });
           });
         }
       } catch (e) {
@@ -674,6 +675,16 @@ export default function CreatePostPage() {
   };
 
   const toggleAccountSelection = (accountId: string) => {
+    const targetAcc = accounts.find((a) => a.id === accountId);
+    if (targetAcc && targetAcc.status !== 'CONNECTED') {
+      const reason = targetAcc.status === 'EXPIRED' ? 'Token Expired' : 'Reconnect Required';
+      setDiagnosticError(
+        `${targetAcc.name} (@${targetAcc.username}) is currently disconnected (${reason}). Please reconnect this account in Social Accounts before selecting it.`,
+        'ACCOUNT_VALIDATION'
+      );
+      return;
+    }
+
     setSelectedAccountIds((prev) =>
       prev.includes(accountId)
         ? prev.filter((id) => id !== accountId)
@@ -1216,18 +1227,29 @@ export default function CreatePostPage() {
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Clear Form</span>
                 </button>
-                <button
-                  onClick={() =>
-                    setSelectedAccountIds(
-                      selectedAccounts.length === accounts.length
-                        ? []
-                        : accounts.map((a) => a.id)
-                    )
-                  }
-                  className="text-sm text-[#F16A21] hover:text-[#D95610] font-bold transition-colors"
-                >
-                  {selectedAccounts.length === accounts.length ? 'Deselect All' : 'Select All'}
-                </button>
+                {(() => {
+                  const healthyAccounts = accounts.filter((a) => a.status === 'CONNECTED');
+                  const allHealthySelected =
+                    healthyAccounts.length > 0 &&
+                    healthyAccounts.every((a) => selectedAccountIds.includes(a.id));
+
+                  return (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedAccountIds(
+                          allHealthySelected
+                            ? []
+                            : healthyAccounts.map((a) => a.id)
+                        )
+                      }
+                      disabled={healthyAccounts.length === 0}
+                      className="text-sm text-[#F16A21] hover:text-[#D95610] font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {allHealthySelected ? 'Deselect All' : 'Select All'}
+                    </button>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1254,35 +1276,49 @@ export default function CreatePostPage() {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 {accounts.map((acc) => {
+                  const isHealthy = acc.status === 'CONNECTED';
                   const isSelected = selectedAccountIds.includes(acc.id);
+
                   return (
                     <div
                       key={acc.id}
                       data-account-card="true"
                       data-account-platform={acc.platform}
                       data-account-id={acc.id}
+                      data-account-status={acc.status}
                       onClick={() => toggleAccountSelection(acc.id)}
-                      className={`cursor-pointer p-4 rounded-2xl border transition-all flex items-center gap-3.5 ${
-                        isSelected
-                          ? 'bg-[#FFF4EE] border-[#F16A21] shadow-xs'
-                          : 'bg-slate-50/80 border-slate-200 text-slate-700 hover:border-slate-300'
+                      className={`p-4 rounded-2xl border transition-all flex items-center justify-between gap-3.5 ${
+                        !isHealthy
+                          ? 'bg-slate-50/70 border-dashed border-amber-300 opacity-80 cursor-not-allowed'
+                          : isSelected
+                          ? 'cursor-pointer bg-[#FFF4EE] border-[#F16A21] shadow-xs'
+                          : 'cursor-pointer bg-slate-50/80 border-slate-200 text-slate-700 hover:border-slate-300'
                       }`}
                     >
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => {}}
-                        className="rounded-md border-slate-300 bg-white text-[#F16A21] focus:ring-[#F16A21] w-5 h-5 cursor-pointer accent-[#F16A21]"
-                      />
-                      <PlatformIcon platform={acc.platform} size={24} className="w-6 h-6 rounded-lg shrink-0" />
-                      <div className="overflow-hidden">
-                        <p className="text-sm font-bold text-slate-900 truncate">
-                          {acc.name}
-                        </p>
-                        <p className="text-xs text-slate-500 truncate">
-                          @{acc.username}
-                        </p>
+                      <div className="flex items-center gap-3.5 overflow-hidden">
+                        <input
+                          type="checkbox"
+                          checked={isHealthy && isSelected}
+                          disabled={!isHealthy}
+                          onChange={() => {}}
+                          className="rounded-md border-slate-300 bg-white text-[#F16A21] focus:ring-[#F16A21] w-5 h-5 cursor-pointer accent-[#F16A21] disabled:opacity-40 disabled:cursor-not-allowed"
+                        />
+                        <PlatformIcon platform={acc.platform} size={24} className="w-6 h-6 rounded-lg shrink-0" />
+                        <div className="overflow-hidden">
+                          <p className="text-sm font-bold text-slate-900 truncate">
+                            {acc.name}
+                          </p>
+                          <p className="text-xs text-slate-500 truncate">
+                            @{acc.username}
+                          </p>
+                        </div>
                       </div>
+
+                      {!isHealthy && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 bg-amber-100 text-amber-800 border border-amber-300">
+                          {acc.status === 'EXPIRED' ? 'Expired' : 'Reconnect'}
+                        </span>
+                      )}
                     </div>
                   );
                 })}

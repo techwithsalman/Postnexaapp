@@ -250,7 +250,12 @@ export default async function DashboardPage() {
               const connectedAcc = connectedAccounts.find(
                 (acc) => acc.platform === plat.platform
               );
-              const isConnected = !!connectedAcc;
+              const hasAccount = !!connectedAcc;
+              const isConnected = hasAccount && connectedAcc.status === 'CONNECTED';
+              const needsReconnect =
+                hasAccount &&
+                (connectedAcc.status === 'EXPIRED' ||
+                  connectedAcc.status === 'NEEDS_RECONNECTION');
 
               return (
                 <div
@@ -258,6 +263,8 @@ export default async function DashboardPage() {
                   className={`p-5 rounded-2xl border transition-all flex flex-col justify-between min-h-[150px] ${
                     isConnected
                       ? 'bg-white border-slate-200/90 hover:border-orange-200 shadow-xs hover:shadow-card-hover'
+                      : needsReconnect
+                      ? 'bg-amber-50/60 border-amber-200/80 hover:border-amber-300 shadow-xs'
                       : 'bg-slate-50/70 border-slate-200/60 opacity-90'
                   }`}
                 >
@@ -267,10 +274,10 @@ export default async function DashboardPage() {
                         <PlatformIcon platform={plat.platform} size={36} className="w-9 h-9 rounded-xl shrink-0" />
                         <div>
                           <h3 className="text-base font-bold text-slate-900">
-                            {isConnected ? connectedAcc.name : plat.name}
+                            {hasAccount ? connectedAcc.name : plat.name}
                           </h3>
                           <p className="text-xs text-slate-600 mt-0.5">
-                            {isConnected ? `@${connectedAcc.username}` : plat.desc}
+                            {hasAccount ? `@${connectedAcc.username}` : plat.desc}
                           </p>
                         </div>
                       </div>
@@ -279,29 +286,51 @@ export default async function DashboardPage() {
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${
                           isConnected
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : needsReconnect
+                            ? 'bg-amber-100 text-amber-800 border border-amber-300'
                             : 'bg-slate-100 text-slate-600 border border-slate-200'
                         }`}
                       >
                         <span
                           className={`w-2 h-2 rounded-full ${
-                            isConnected ? 'bg-emerald-500' : 'bg-slate-400'
+                            isConnected ? 'bg-emerald-500' : needsReconnect ? 'bg-amber-500' : 'bg-slate-400'
                           }`}
                         />
-                        <span>{isConnected ? 'Connected' : 'Disconnected'}</span>
+                        <span>
+                          {isConnected
+                            ? 'Connected'
+                            : needsReconnect
+                            ? 'Reconnect Required'
+                            : 'Disconnected'}
+                        </span>
                       </span>
                     </div>
                   </div>
 
-                  {isConnected && (
-                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end text-xs">
+                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end text-xs">
+                    {isConnected ? (
                       <Link
                         href="/accounts"
                         className="text-[#F16A21] hover:text-[#D95610] font-bold transition-colors"
                       >
                         Configure &rarr;
                       </Link>
-                    </div>
-                  )}
+                    ) : needsReconnect ? (
+                      <Link
+                        href="/accounts"
+                        className="text-amber-700 hover:text-amber-900 font-bold transition-colors flex items-center gap-1"
+                      >
+                        Reconnect Account &rarr;
+                      </Link>
+                    ) : (
+                      <Link
+                        href="/accounts"
+                        className="text-slate-600 hover:text-slate-900 font-bold transition-colors"
+                      >
+                        Connect &rarr;
+                      </Link>
+                    )}
+                  </div>
                 </div>
               );
             })}

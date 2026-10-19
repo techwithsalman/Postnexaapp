@@ -10,7 +10,7 @@ import {
   syncMetaAccountTokenStatuses,
 } from '@/lib/meta-token-service';
 
-import { isRealTikTokConfigured, getTikTokEnvironmentInfo } from '@/lib/tiktok-oauth';
+import { isRealTikTokConfigured, getTikTokEnvironmentInfo, syncTikTokAccountTokenStatuses } from '@/lib/tiktok-oauth';
 import { getWorkspaceEntitlements, serializeEntitlements } from '@/lib/billing';
 
 export async function GET() {
@@ -21,6 +21,7 @@ export async function GET() {
     }
 
     await syncMetaAccountTokenStatuses(session.workspaceId);
+    await syncTikTokAccountTokenStatuses(session.workspaceId);
 
             // Global one-time cleanup of ALL mock social accounts from production DB
     await prisma.socialAccount.deleteMany({

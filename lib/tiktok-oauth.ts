@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import prisma from './prisma';
 import { SessionPayload } from './auth';
 import { getEnv } from './env';
+import { decryptToken, encryptToken } from './crypto';
 
 export class TikTokOAuthError extends Error {
   constructor(message: string, public code: string) {
@@ -366,3 +367,127 @@ export async function refreshTikTokToken(refreshToken: string) {
     expiresIn: (data.expires_in as number) || 86400,
   };
 }
+
+/**
+ * Automatically refresh and validate an individual TikTok account's access token.
+ * Restores CONNECTED status ONLY after successful validation with TikTok creator/user info.
+ */
+export async function refreshAndValidateTikTokAccount(account: {
+  id: string;
+  platformAccountId: string;
+  username?: string | null;
+  status: string;
+  token?: {
+    id: string;
+    accessToken: string;
+    refreshToken?: string | null;
+    expiresAt?: Date | string | null;
+  } | null;
+}): Promise<boolean> {
+  if (!account.token?.refreshToken) {
+    if (account.status !== 'NEEDS_RECONNECTION') {
+      await prisma.socialAccount.update({
+        where: { id: account.id },
+        data: { status: 'NEEDS_RECONNECTION' },
+      });
+    }
+    return false;
+  }
+
+  try {
+    const decryptedRefresh = decryptToken(account.token.refreshToken);
+    console.log(`[TikTok Auto-Refresh] Refreshing token for @${account.username || account.id}...`);
+    const refreshRes = await refreshTikTokToken(decryptedRefresh);
+
+    if (refreshRes && refreshRes.accessToken) {
+      // Priority 2: Validate token usability before restoring CONNECTED status
+      await fetchTikTokUserInfo(refreshRes.accessToken, account.platformAccountId);
+
+      const newEncryptedAccess = encryptToken(refreshRes.accessToken);
+      const newEncryptedRefresh = refreshRes.refreshToken
+        ? encryptToken(refreshRes.refreshToken)
+        : account.token.refreshToken;
+      const newExpiresAt = new Date(Date.now() + (refreshRes.expiresIn || 86400) * 1000);
+
+      await prisma.oAuthToken.update({
+        where: { id: account.token.id },
+        data: {
+          accessToken: newEncryptedAccess,
+          refreshToken: newEncryptedRefresh,
+          expiresAt: newExpiresAt,
+        },
+      });
+
+      await prisma.socialAccount.update({
+        where: { id: account.id },
+        data: { status: 'CONNECTED' },
+      });
+
+      console.log(
+        `[TikTok Auto-Refresh] Successfully refreshed, validated, and restored CONNECTED status for @${account.username || account.id}`
+      );
+      return true;
+    }
+  } catch (err: any) {
+    console.warn(`[TikTok Auto-Refresh] Refresh failed for @${account.username || account.id}:`, err?.message || err);
+    if (account.status !== 'NEEDS_RECONNECTION') {
+      await prisma.socialAccount.update({
+        where: { id: account.id },
+        data: { status: 'NEEDS_RECONNECTION' },
+      });
+    }
+    return false;
+  }
+
+  return false;
+}
+
+/**
+ * Proactively check and sync TikTok token statuses for a workspace.
+ * Automatically refreshes eligible expired tokens and restores CONNECTED status upon validation.
+ */
+export async function syncTikTokAccountTokenStatuses(workspaceId: string) {
+  const accounts = await prisma.socialAccount.findMany({
+    where: {
+      workspaceId,
+      platform: 'TIKTOK',
+      isMock: false,
+    },
+    include: {
+      token: true,
+    },
+  });
+
+  const now = Date.now();
+  const SKEW_MS = 5 * 60 * 1000; // 5 minute safety skew
+
+  for (const account of accounts) {
+    if (!account.token) {
+      if (account.status !== 'NEEDS_RECONNECTION') {
+        await prisma.socialAccount.update({
+          where: { id: account.id },
+          data: { status: 'NEEDS_RECONNECTION' },
+        });
+      }
+      continue;
+    }
+
+    const expiresAtMs = account.token.expiresAt ? new Date(account.token.expiresAt).getTime() : 0;
+    const isExpiredOrNear = expiresAtMs > 0 && expiresAtMs <= (now + SKEW_MS);
+    const isDisconnectedStatus = account.status === 'EXPIRED' || account.status === 'NEEDS_RECONNECTION';
+
+    if (isExpiredOrNear || isDisconnectedStatus) {
+      if (account.token.refreshToken) {
+        await refreshAndValidateTikTokAccount(account);
+      } else {
+        if (account.status !== 'NEEDS_RECONNECTION') {
+          await prisma.socialAccount.update({
+            where: { id: account.id },
+            data: { status: 'NEEDS_RECONNECTION' },
+          });
+        }
+      }
+    }
+  }
+}
+

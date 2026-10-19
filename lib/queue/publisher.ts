@@ -4,6 +4,7 @@ import { decryptToken, encryptToken } from '../crypto';
 import { assertWorkspaceActive } from '../billing';
 import { resolveMediaAccessUrl } from '../storage/r2';
 import { safeCleanupMediaAsset } from '../storage/r2-cleanup';
+import { refreshTikTokToken } from '../tiktok-oauth';
 import {
   assertMetaAccountTokenUsable,
   isLikelyMetaTokenError,
@@ -215,6 +216,93 @@ export class PublishingEngine {
           } catch(err) {
             console.error(`[RECONCILE] Error querying YouTube API:`, err);
           }
+        } else if (pPost.platform === 'TIKTOK') {
+          try {
+            console.log(`[RECONCILE] Checking TikTok Video ${pPost.externalPostId}...`);
+            const rawToken = pPost.socialAccount.token?.accessToken || '';
+            const rawRefreshToken = pPost.socialAccount.token?.refreshToken || '';
+            let accessToken = decryptToken(rawToken);
+
+            // Auto-refresh token if needed before reconciliation query
+            const tokenRecord = pPost.socialAccount.token;
+            if (tokenRecord && tokenRecord.expiresAt && new Date(tokenRecord.expiresAt).getTime() <= Date.now() + 5 * 60 * 1000) {
+              if (rawRefreshToken) {
+                try {
+                  const decryptedRefresh = decryptToken(rawRefreshToken);
+                  const refreshRes = await refreshTikTokToken(decryptedRefresh);
+                  if (refreshRes?.accessToken) {
+                    accessToken = refreshRes.accessToken;
+                    const newEncryptedAccess = encryptToken(refreshRes.accessToken);
+                    const newEncryptedRefresh = refreshRes.refreshToken ? encryptToken(refreshRes.refreshToken) : rawRefreshToken;
+                    const newExpiresAt = new Date(Date.now() + (refreshRes.expiresIn || 86400) * 1000);
+                    await prisma.oAuthToken.update({
+                      where: { id: tokenRecord.id },
+                      data: { accessToken: newEncryptedAccess, refreshToken: newEncryptedRefresh, expiresAt: newExpiresAt },
+                    });
+                    await prisma.socialAccount.update({
+                      where: { id: pPost.socialAccountId },
+                      data: { status: 'CONNECTED' },
+                    });
+                  }
+                } catch (refreshErr) {
+                  console.error('[RECONCILE] TikTok token refresh failed during reconciliation:', refreshErr);
+                }
+              }
+            }
+
+            const statusRes = await fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ publish_id: pPost.externalPostId }),
+            });
+
+            const statusData = await statusRes.json().catch(() => ({}));
+            const pollStatus = statusData.data?.status;
+            const publicPostId = statusData.data?.public_post_id || statusData.data?.video_id;
+
+            console.log(`[RECONCILE] TikTok publish_id ${pPost.externalPostId} status: ${pollStatus || 'UNKNOWN'}`);
+
+            if (pollStatus === 'SUCCESS' || pollStatus === 'PUBLISHED') {
+              newChildStatus = 'PUBLISHED';
+              const postUrl = publicPostId ? `https://www.tiktok.com/@creator/video/${publicPostId}` : 'https://www.tiktok.com/';
+              await prisma.platformPost.update({
+                where: { id: pPost.id },
+                data: {
+                  status: 'PUBLISHED',
+                  externalPostUrl: postUrl,
+                  errorMessage: null,
+                },
+              });
+              console.log(`[RECONCILE] Final TikTok status: PUBLISHED`);
+            } else if (pollStatus === 'SEND_TO_USER_INBOX') {
+              newChildStatus = 'INBOX_DRAFT';
+              await prisma.platformPost.update({
+                where: { id: pPost.id },
+                data: {
+                  status: 'INBOX_DRAFT',
+                  errorMessage: 'Sent to TikTok Creator Inbox (Draft upload)',
+                },
+              });
+              console.log(`[RECONCILE] Final TikTok status: INBOX_DRAFT`);
+            } else if (pollStatus === 'FAILED') {
+              newChildStatus = 'FAILED';
+              await prisma.platformPost.update({
+                where: { id: pPost.id },
+                data: {
+                  status: 'FAILED',
+                  errorMessage: statusData.data?.fail_reason || 'TikTok video processing failed on TikTok servers',
+                },
+              });
+              console.log(`[RECONCILE] Final TikTok status: FAILED`);
+            } else {
+              console.log(`[RECONCILE] TikTok video still processing (${pollStatus || 'UNKNOWN'}). Keeping PROCESSING.`);
+            }
+          } catch (err: any) {
+            console.error(`[RECONCILE] Error querying TikTok API:`, err);
+          }
         }
 
         // If the child status changed, we must re-evaluate the parent ContentPost status
@@ -311,20 +399,165 @@ export class PublishingEngine {
     let retryingCount = 0;
 
     for (const pPost of post.platformPosts) {
-      // 1. Idempotency Guard: if this platform post is ALREADY published, do not re-publish!
-      if (pPost.status === 'PUBLISHED' && pPost.externalPostId) {
-        console.log(`[PublishingEngine] PlatformPost ${pPost.id} (${pPost.platform}) is ALREADY PUBLISHED (${pPost.externalPostId}). Skipping duplicate post.`);
+      // 1. Fetch fresh record from DB to prevent concurrent worker duplicate execution
+      const freshPPost = await prisma.platformPost.findUnique({
+        where: { id: pPost.id },
+      });
+      const currentPlatformPost = freshPPost || pPost;
+
+      // 2. Idempotency Guard: if this platform post is ALREADY published or in inbox draft, do not re-publish!
+      if (currentPlatformPost.status === 'PUBLISHED' && currentPlatformPost.externalPostId) {
+        console.log(`[PublishingEngine] PlatformPost ${currentPlatformPost.id} (${currentPlatformPost.platform}) is ALREADY PUBLISHED (${currentPlatformPost.externalPostId}). Skipping duplicate post.`);
         successCount++;
         platformResults.push({
-          platformPostId: pPost.id,
-          platform: pPost.platform,
+          platformPostId: currentPlatformPost.id,
+          platform: currentPlatformPost.platform,
           status: 'PUBLISHED',
-          externalPostUrl: pPost.externalPostUrl || undefined,
+          externalPostUrl: currentPlatformPost.externalPostUrl || undefined,
         });
         continue;
       }
 
-      // 2. Find existing PublishingJob or create a new record
+      if (currentPlatformPost.status === 'INBOX_DRAFT' && currentPlatformPost.externalPostId) {
+        console.log(`[PublishingEngine] PlatformPost ${currentPlatformPost.id} (${currentPlatformPost.platform}) is ALREADY INBOX_DRAFT (${currentPlatformPost.externalPostId}). Skipping duplicate post.`);
+        inboxDraftCount++;
+        platformResults.push({
+          platformPostId: currentPlatformPost.id,
+          platform: currentPlatformPost.platform,
+          status: 'INBOX_DRAFT',
+          externalPostUrl: currentPlatformPost.externalPostUrl || undefined,
+        });
+        continue;
+      }
+
+      // 3. Concurrency Protection & Atomic Claim Guard
+      const now = new Date();
+      const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000); // 10-minute safe stale-lock threshold
+      let hasLock = false;
+
+      if (currentPlatformPost.status === 'PROCESSING') {
+        if (currentPlatformPost.externalPostId) {
+          // Status verification / reconciliation path: externalPostId is already present.
+          // Adapter will ONLY query status, never re-initializing or re-uploading.
+          // Atomically claim the status verification attempt:
+          const checkClaim = await prisma.platformPost.updateMany({
+            where: {
+              id: currentPlatformPost.id,
+              status: 'PROCESSING',
+              externalPostId: { not: null },
+              updatedAt: { lte: new Date(Date.now() - 15 * 1000) }, // allow reconciliation after 15s
+            },
+            data: { updatedAt: now },
+          });
+          hasLock = checkClaim.count > 0;
+        } else {
+          // externalPostId is null and status is PROCESSING.
+          // An active worker may still be performing the initial network handshake or transfer.
+          // Only reclaim if the post has been completely abandoned for > 10 minutes.
+          const claimResult = await prisma.platformPost.updateMany({
+            where: {
+              id: currentPlatformPost.id,
+              status: 'PROCESSING',
+              externalPostId: null,
+              updatedAt: { lte: tenMinutesAgo },
+            },
+            data: {
+              status: 'PROCESSING',
+              updatedAt: now,
+              errorMessage: null,
+            },
+          });
+          hasLock = claimResult.count > 0;
+        }
+      } else {
+        // First-time or retry publishing (DRAFT, SCHEDULED, QUEUED, RETRYING, FAILED)
+        // Atomically claim this PlatformPost:
+        const claimResult = await prisma.platformPost.updateMany({
+          where: {
+            id: currentPlatformPost.id,
+            status: { in: ['DRAFT', 'SCHEDULED', 'QUEUED', 'RETRYING', 'FAILED'] },
+          },
+          data: {
+            status: 'PROCESSING',
+            updatedAt: now,
+            errorMessage: null,
+          },
+        });
+        hasLock = claimResult.count > 0;
+      }
+
+      if (!hasLock) {
+        console.log(
+          `[PublishingEngine] PlatformPost ${currentPlatformPost.id} (${currentPlatformPost.platform}) is actively locked by another worker. Waiting for completion or externalPostId persistence...`
+        );
+
+        let latestPost = await prisma.platformPost.findUnique({
+          where: { id: currentPlatformPost.id },
+        });
+
+        // Wait up to 5 seconds (10 x 500ms) for the active worker to persist publish_id or finish
+        for (let waitStep = 0; waitStep < 10; waitStep++) {
+          if (!latestPost) break;
+          if (latestPost.status === 'PUBLISHED' || latestPost.status === 'INBOX_DRAFT') {
+            break;
+          }
+          if (latestPost.externalPostId) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          latestPost = await prisma.platformPost.findUnique({
+            where: { id: currentPlatformPost.id },
+          });
+        }
+
+        if (latestPost) {
+          if (latestPost.status === 'PUBLISHED') {
+            console.log(`[PublishingEngine] Active worker completed PlatformPost ${latestPost.id}: PUBLISHED`);
+            successCount++;
+            platformResults.push({
+              platformPostId: latestPost.id,
+              platform: latestPost.platform,
+              status: 'PUBLISHED',
+              externalPostUrl: latestPost.externalPostUrl || undefined,
+            });
+            continue;
+          }
+
+          if (latestPost.status === 'INBOX_DRAFT') {
+            console.log(`[PublishingEngine] Active worker completed PlatformPost ${latestPost.id}: INBOX_DRAFT`);
+            inboxDraftCount++;
+            platformResults.push({
+              platformPostId: latestPost.id,
+              platform: latestPost.platform,
+              status: 'INBOX_DRAFT',
+              externalPostUrl: latestPost.externalPostUrl || undefined,
+            });
+            continue;
+          }
+
+          if (latestPost.externalPostId) {
+            console.log(
+              `[PublishingEngine] Active worker persisted externalPostId=${latestPost.externalPostId} for PlatformPost ${latestPost.id}. Reusing publish ID without duplicate upload.`
+            );
+            currentPlatformPost.externalPostId = latestPost.externalPostId;
+            currentPlatformPost.status = latestPost.status;
+          } else {
+            console.log(
+              `[PublishingEngine] PlatformPost ${latestPost.id} still in active processing by concurrent worker. Recording PROCESSING without initiating duplicate publish.`
+            );
+            processingCount++;
+            platformResults.push({
+              platformPostId: latestPost.id,
+              platform: latestPost.platform,
+              status: 'PROCESSING',
+              statusMessage: 'Currently being published by another worker; status pending completion',
+            });
+            continue;
+          }
+        }
+      }
+
+      // 4. Find existing PublishingJob or create a new record
       const existingJob = await prisma.publishingJob.findFirst({
         where: { platformPostId: pPost.id },
         orderBy: { createdAt: 'desc' },
@@ -352,12 +585,6 @@ export class PublishingEngine {
               startedAt: new Date(),
             },
           });
-
-      // Update PlatformPost status to PROCESSING
-      await prisma.platformPost.update({
-        where: { id: pPost.id },
-        data: { status: 'PROCESSING', errorMessage: null },
-      });
 
       try {
         const platformType = pPost.platform as SocialPlatformType;
@@ -482,6 +709,20 @@ export class PublishingEngine {
             accessToken: finalAccessToken,
             platformAccountId: pPost.socialAccount.platformAccountId,
             isMock: pPost.socialAccount.isMock,
+            existingExternalPostId: currentPlatformPost.externalPostId || undefined,
+            onPostInitialized: async (publishId: string) => {
+              await prisma.platformPost.update({
+                where: { id: currentPlatformPost.id },
+                data: {
+                  externalPostId: publishId,
+                  status: 'PROCESSING',
+                  updatedAt: new Date(),
+                },
+              });
+              console.log(
+                `[PublishingEngine] Persisted initial externalPostId=${publishId} for platformPost=${currentPlatformPost.id} before binary transfer`
+              );
+            },
           });
         }
 
@@ -502,18 +743,19 @@ export class PublishingEngine {
             where: { id: pPost.id },
             data: {
               status: postStatus,
-              externalPostId: result.externalPostId,
+              externalPostId: result.externalPostId || currentPlatformPost.externalPostId,
               externalPostUrl: result.externalPostUrl,
               errorMessage: result.statusMessage || null,
             },
           });
 
+          const isTerminalSuccess = postStatus === 'PUBLISHED' || postStatus === 'INBOX_DRAFT';
           await prisma.publishingJob.update({
             where: { id: job.id },
             data: {
-              status: postStatus === 'PUBLISHED' || postStatus === 'INBOX_DRAFT' ? 'PUBLISHED' : 'PROCESSING',
-              completedAt: new Date(),
-              errorMessage: null,
+              status: isTerminalSuccess ? 'PUBLISHED' : 'PROCESSING',
+              completedAt: isTerminalSuccess ? new Date() : null,
+              errorMessage: isTerminalSuccess ? null : (result.statusMessage || null),
             },
           });
 

@@ -183,6 +183,23 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
       };
     }
 
+    // Idempotency Guard: If publish_id already exists, never re-initialize or re-upload. Check status instead!
+    const existingPublishId = payload.existingExternalPostId || payload.metadata?.publishId;
+    if (existingPublishId) {
+      console.log(
+        `[TikTok Direct Post] existingExternalPostId (${existingPublishId}) already present. Skipping initialization & upload. Querying publish status directly.`
+      );
+      return await this.checkExistingPublishStatus(
+        existingPublishId,
+        payload.accessToken,
+        payload.contentType === 'INBOX_DRAFT' ||
+          payload.metadata?.postMode === 'INBOX' ||
+          payload.metadata?.publishMode === 'INBOX'
+      );
+    }
+
+    let publishId: string | null = null;
+
     try {
       // Extract media URL hostname for diagnostics
       let mediaHost = 'unknown';
@@ -345,8 +362,18 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         };
       }
 
-      const publishId = data.data?.publish_id;
+      publishId = data.data?.publish_id;
       const uploadUrl = data.data?.upload_url;
+
+      // Immediately persist publish_id before binary upload starts
+      if (publishId && payload.onPostInitialized) {
+        try {
+          await payload.onPostInitialized(publishId);
+          console.log(`[TikTok Direct Post] Persisted initial publish_id (${publishId}) before binary upload.`);
+        } catch (initErr) {
+          console.error(`[TikTok Direct Post] Failed to persist initial publish_id:`, initErr);
+        }
+      }
 
       // Step 4: Binary chunk upload to TikTok's upload_url for FILE_UPLOAD
       if (sourceInfo.source === 'FILE_UPLOAD') {
@@ -446,18 +473,117 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         success: true,
         status: finalStatus,
         statusMessage,
-        externalPostId: publishId,
+        externalPostId: publishId || undefined,
         externalPostUrl: publicPostId
           ? `https://www.tiktok.com/@creator/video/${publicPostId}`
           : `https://www.tiktok.com/`,
         publishedAt: isPubliclyPublished ? new Date() : undefined,
       };
     } catch (error: any) {
+      console.error('[TikTok Direct Post Exception]', error);
+      if (publishId) {
+        // Video was initialized and publish_id was generated; treat uncertain response as pending verification rather than triggering a duplicate upload
+        return {
+          success: true,
+          status: 'PROCESSING',
+          externalPostId: publishId,
+          statusMessage: `Submitted to TikTok; status pending verification (${error?.message || 'Network exception'})`,
+        };
+      }
       return {
         success: false,
         status: 'FAILED',
         errorCode: 'TIKTOK_NETWORK_ERROR',
         errorMessage: error?.message || 'TikTok API network exception',
+      };
+    }
+  }
+
+  async checkExistingPublishStatus(
+    publishId: string,
+    accessToken: string,
+    isInboxDraftFallback = false
+  ): Promise<PublishResult> {
+    if (accessToken.startsWith('mock_') || process.env.MOCK_API_MODE === 'true') {
+      return {
+        success: true,
+        status: isInboxDraftFallback ? 'INBOX_DRAFT' : 'PUBLISHED',
+        statusMessage: isInboxDraftFallback
+          ? 'Sent to TikTok Creator Inbox (Draft upload)'
+          : 'Publicly published on TikTok',
+        externalPostId: publishId,
+        externalPostUrl: `https://www.tiktok.com/@creator/video/${publishId.slice(-9)}`,
+        isMockSimulation: true,
+        publishedAt: new Date(),
+      };
+    }
+
+    try {
+      const statusRes = await fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ publish_id: publishId }),
+      });
+
+      const statusData = await statusRes.json().catch(() => ({}));
+      const pollStatus = statusData.data?.status || 'UNKNOWN';
+      const publicPostId = statusData.data?.public_post_id || statusData.data?.video_id;
+      const failReason = statusData.data?.fail_reason;
+
+      console.log(`[TikTok Existing Post Status] ID: ${publishId}, Status: ${pollStatus}`);
+
+      if (pollStatus === 'SUCCESS' || pollStatus === 'PUBLISHED') {
+        return {
+          success: true,
+          status: 'PUBLISHED',
+          statusMessage: 'Publicly published on TikTok',
+          externalPostId: publishId,
+          externalPostUrl: publicPostId
+            ? `https://www.tiktok.com/@creator/video/${publicPostId}`
+            : 'https://www.tiktok.com/',
+          publishedAt: new Date(),
+        };
+      }
+
+      if (pollStatus === 'SEND_TO_USER_INBOX') {
+        return {
+          success: true,
+          status: 'INBOX_DRAFT',
+          statusMessage: 'Sent to TikTok Creator Inbox (Draft upload)',
+          externalPostId: publishId,
+          externalPostUrl: 'https://www.tiktok.com/',
+        };
+      }
+
+      if (pollStatus === 'FAILED') {
+        return {
+          success: false,
+          status: 'FAILED',
+          errorCode: 'TIKTOK_PUBLISH_FAILED',
+          errorMessage: `TikTok Error [Step: Publish Processing] (Status: FAILED): ${failReason || 'TikTok publishing failed during server processing.'}`,
+          externalPostId: publishId,
+        };
+      }
+
+      // PROCESSING, PROCESSING_UPLOAD, PROCESSING_DOWNLOAD, or UNKNOWN
+      return {
+        success: true,
+        status: isInboxDraftFallback ? 'INBOX_DRAFT' : 'PROCESSING',
+        statusMessage: isInboxDraftFallback
+          ? 'Sent to TikTok Creator Inbox (Draft upload)'
+          : `TikTok video is processing (${pollStatus})`,
+        externalPostId: publishId,
+      };
+    } catch (err: any) {
+      console.warn(`[TikTok Existing Post Status Check Exception] ID: ${publishId}:`, err?.message || err);
+      return {
+        success: true,
+        status: 'PROCESSING',
+        statusMessage: `TikTok status check pending verification (${err?.message || 'Network delay'})`,
+        externalPostId: publishId,
       };
     }
   }
@@ -479,17 +605,18 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
 
       const statusData = await statusRes.json();
       const status = statusData.data?.status || 'UNKNOWN';
+      const publicPostId = statusData.data?.public_post_id || statusData.data?.video_id;
 
       if (status === 'SUCCESS' || status === 'PUBLISHED') {
-        return { status: 'PUBLISHED' };
+        return { status: 'PUBLISHED', publicPostId };
+      } else if (status === 'SEND_TO_USER_INBOX') {
+        return { status: 'INBOX_DRAFT', publicPostId, errorMessage: 'Sent to TikTok Creator Inbox (Draft upload)' };
       } else if (status === 'FAILED') {
         return { status: 'FAILED', errorMessage: statusData.data?.fail_reason || 'TikTok publish failed' };
       } else {
         return {
           status: 'PROCESSING',
-          errorMessage: status === 'SEND_TO_USER_INBOX'
-            ? 'Sent to TikTok Creator Inbox (Draft upload)'
-            : `TikTok processing status: ${status}`,
+          errorMessage: `TikTok processing status: ${status}`,
         };
       }
     } catch (err: any) {

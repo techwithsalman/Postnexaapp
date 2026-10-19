@@ -245,6 +245,11 @@ export async function POST(
                       });
                     }
 
+                    await prisma.socialAccount.update({
+                      where: { id: pPost.socialAccountId },
+                      data: { status: 'CONNECTED' },
+                    });
+
                     // Retry status request at most once with refreshed access token
                     statusRes = await fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
                       method: 'POST',

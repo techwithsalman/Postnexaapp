@@ -42,6 +42,8 @@ export interface PublishPayload {
   accessToken: string;
   platformAccountId: string;
   isMock?: boolean;
+  existingExternalPostId?: string;
+  onPostInitialized?: (publishId: string) => Promise<void>;
 }
 
 export interface PublishResult {
@@ -58,7 +60,8 @@ export interface PublishResult {
 }
 
 export interface PlatformPostStatusResult {
-  status: 'PROCESSING' | 'PUBLISHED' | 'FAILED' | 'UNKNOWN';
+  status: 'PROCESSING' | 'PUBLISHED' | 'FAILED' | 'UNKNOWN' | 'INBOX_DRAFT';
+  publicPostId?: string;
   views?: number;
   likes?: number;
   comments?: number;

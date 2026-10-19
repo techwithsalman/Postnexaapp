@@ -13,14 +13,12 @@ declare global {
 }
 
 // In standard Node.js environments (local dev / tests), provide WebSocket polyfill to neonConfig
-if (typeof WebSocket === 'undefined') {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const ws = require('ws');
-    neonConfig.webSocketConstructor = ws;
-  } catch {
-    // Native WebSocket will be used on Cloudflare Workers / Edge
-  }
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const ws = require('ws');
+  neonConfig.webSocketConstructor = ws;
+} catch {
+  // Native WebSocket will be used on Cloudflare Workers / Edge
 }
 
 export function sanitizeDatabaseUrl(raw: string | undefined): string {
