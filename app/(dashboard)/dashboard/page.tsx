@@ -43,66 +43,69 @@ export default async function DashboardPage() {
   let recentActivity: any[] = [];
 
   try {
-    // Optimized: 4 queries instead of 8 parallel queries.
-    // GroupBy combines all post status counts in 1 query.
-    // Connected count is derived from connectedAccounts without an extra count query.
-    const [
-      postCountsGroup,
-      connectedAccountsResult,
-      upcomingPostsResult,
-      recentActivityResult,
-    ] = await Promise.all([
-      prisma.contentPost.groupBy({
+    // 1. Sequentially fetch connected accounts (and derive connected accounts count)
+    connectedAccounts = await prisma.socialAccount.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: 'asc' },
+    });
+    connectedAccountsCount = connectedAccounts.filter((acc) => acc.status === 'CONNECTED').length;
+
+    // 2. Sequentially fetch upcoming scheduled posts
+    upcomingPosts = await prisma.contentPost.findMany({
+      where: { workspaceId, status: 'SCHEDULED' },
+      include: {
+        mediaAsset: true,
+        platformPosts: {
+          include: {
+            socialAccount: true,
+          },
+        },
+      },
+      orderBy: { scheduledFor: 'asc' },
+      take: 5,
+    });
+
+    // 3. Sequentially fetch recent activity logs
+    recentActivity = await prisma.activityLog.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: 'desc' },
+      take: 6,
+    });
+
+    // 4. Sequentially compute post counts
+    // Attempt groupBy first; if PgBouncer restricts groupBy, fall back to sequential counts
+    try {
+      const postCountsGroup = await prisma.contentPost.groupBy({
         by: ['status'],
         where: { workspaceId },
         _count: { id: true },
-      }),
-      prisma.socialAccount.findMany({
-        where: { workspaceId },
-        orderBy: { createdAt: 'asc' },
-      }),
-      prisma.contentPost.findMany({
-        where: { workspaceId, status: 'SCHEDULED' },
-        include: {
-          mediaAsset: true,
-          platformPosts: {
-            include: {
-              socialAccount: true,
-            },
-          },
-        },
-        orderBy: { scheduledFor: 'asc' },
-        take: 5,
-      }),
-      prisma.activityLog.findMany({
-        where: { workspaceId },
-        orderBy: { createdAt: 'desc' },
-        take: 6,
-      }),
-    ]);
+      });
 
-    connectedAccounts = connectedAccountsResult || [];
-    connectedAccountsCount = connectedAccounts.filter((acc) => acc.status === 'CONNECTED').length;
-
-    const countsByStatus: Record<string, number> = {};
-    for (const row of (postCountsGroup || [])) {
-      if (row?.status && row?._count) {
-        countsByStatus[row.status] = row._count.id;
+      const countsByStatus: Record<string, number> = {};
+      for (const row of (postCountsGroup || [])) {
+        if (row?.status && row?._count) {
+          countsByStatus[row.status] = row._count.id;
+        }
       }
+
+      scheduledPostsCount = countsByStatus['SCHEDULED'] || 0;
+      publishedPostsCount =
+        (countsByStatus['PUBLISHED'] || 0) +
+        (countsByStatus['INBOX_DRAFT'] || 0) +
+        (countsByStatus['PARTIALLY_FAILED'] || 0);
+      failedPostsCount = countsByStatus['FAILED'] || 0;
+      draftsCount = countsByStatus['DRAFT'] || 0;
+    } catch (groupErr: any) {
+      console.warn('[DashboardPage] groupBy query fallback to sequential count queries:', groupErr?.message);
+      scheduledPostsCount = await prisma.contentPost.count({ where: { workspaceId, status: 'SCHEDULED' } });
+      publishedPostsCount = await prisma.contentPost.count({
+        where: { workspaceId, status: { in: ['PUBLISHED', 'INBOX_DRAFT', 'PARTIALLY_FAILED'] } },
+      });
+      failedPostsCount = await prisma.contentPost.count({ where: { workspaceId, status: 'FAILED' } });
+      draftsCount = await prisma.contentPost.count({ where: { workspaceId, status: 'DRAFT' } });
     }
-
-    scheduledPostsCount = countsByStatus['SCHEDULED'] || 0;
-    publishedPostsCount =
-      (countsByStatus['PUBLISHED'] || 0) +
-      (countsByStatus['INBOX_DRAFT'] || 0) +
-      (countsByStatus['PARTIALLY_FAILED'] || 0);
-    failedPostsCount = countsByStatus['FAILED'] || 0;
-    draftsCount = countsByStatus['DRAFT'] || 0;
-
-    upcomingPosts = upcomingPostsResult || [];
-    recentActivity = recentActivityResult || [];
   } catch (err: any) {
-    console.error('[DashboardPage] Failed to fetch workspace statistics:', err);
+    console.error('[DashboardPage] Failed to fetch workspace statistics:', err?.message || 'Database error');
     queryError = true;
   }
 
