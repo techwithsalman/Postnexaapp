@@ -99,21 +99,41 @@ export function formatDateInTimeZone(
   date: Date | string | number,
   timezone = WORKSPACE_TIMEZONE
 ) {
-  return formatInTimeZone(date, timezone, 'MMM d, yyyy');
+  try {
+    return formatInTimeZone(date, timezone || WORKSPACE_TIMEZONE, 'MMM d, yyyy');
+  } catch {
+    try {
+      return formatInTimeZone(date, WORKSPACE_TIMEZONE, 'MMM d, yyyy');
+    } catch {
+      return 'N/A';
+    }
+  }
 }
 
 export function formatMonthYearInTimeZone(
   date: Date | string | number,
   timezone = WORKSPACE_TIMEZONE
 ) {
-  return formatInTimeZone(date, timezone, 'MMMM yyyy');
+  try {
+    return formatInTimeZone(date, timezone || WORKSPACE_TIMEZONE, 'MMMM yyyy');
+  } catch {
+    return formatInTimeZone(date, WORKSPACE_TIMEZONE, 'MMMM yyyy');
+  }
 }
 
 export function formatTimeInTimeZone(
   date: Date | string | number,
   timezone = WORKSPACE_TIMEZONE
 ) {
-  return formatInTimeZone(date, timezone, 'h:mm a');
+  try {
+    return formatInTimeZone(date, timezone || WORKSPACE_TIMEZONE, 'h:mm a');
+  } catch {
+    try {
+      return formatInTimeZone(date, WORKSPACE_TIMEZONE, 'h:mm a');
+    } catch {
+      return '';
+    }
+  }
 }
 
 export function formatTimeInputInTimeZone(

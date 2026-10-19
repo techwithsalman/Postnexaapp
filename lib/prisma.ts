@@ -73,7 +73,7 @@ function createPrismaClient(cfStore?: any): PrismaClient {
     }
     const connectionString = envUrl;
     let pool: Pool;
-    if (cfStore) {
+    if (cfStore || isCloudflare) {
       pool = new Pool({ connectionString });
     } else {
       if (!global._neonPool) {
@@ -116,6 +116,11 @@ export function getClient(): PrismaClient {
       cfStore._prismaClient = createPrismaClient(cfStore);
     }
     return cfStore._prismaClient;
+  }
+
+  const isCloudflare = typeof (globalThis as any).WebSocketPair !== 'undefined' || process.env.NEXT_RUNTIME === 'edge';
+  if (isCloudflare) {
+    return createPrismaClient();
   }
 
   if (global.prisma) {

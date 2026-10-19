@@ -39,6 +39,9 @@
     "NEXT_PUBLIC_APP_URL": "https://app.postnexa.world",
     "GOOGLE_CLIENT_ID": "1060685746552-3ko77k90n51nu0g7o9mnvcr1solrm15k.apps.googleusercontent.com",
     "META_APP_ID": "1131655072633689",
-    "TIKTOK_CLIENT_KEY": "awf536gvi9nca05f"
+    "TIKTOK_CLIENT_KEY": "sbaw3b0mwvyk1n00ce",
+    "TIKTOK_REDIRECT_URI": "https://app.postnexa.world/tiktok/callback/",
+    "ALLOW_TIKTOK_LIVE_DEMO": "true",
+    "TIKTOK_DEMO_USERNAME": "postnexa"
   }
 }

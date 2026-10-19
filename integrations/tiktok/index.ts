@@ -149,7 +149,7 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         creatorUsername: info.creator_username,
         creatorNickname: info.creator_nickname,
         creatorAvatarUrl: info.creator_avatar_url,
-        privacyLevelOptions: info.privacy_level_options || ['PUBLIC_TO_EVERYONE', 'SELF_ONLY'],
+        privacyLevelOptions: info.privacy_level_options || info.privacy_levelOptions || ['PUBLIC_TO_EVERYONE', 'SELF_ONLY'],
         commentDisabled: info.comment_disabled,
         duetDisabled: info.duet_disabled,
         stitchDisabled: info.stitch_disabled,
@@ -166,12 +166,12 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
   }
 
   async publishPost(payload: PublishPayload): Promise<PublishResult> {
+    const isLiveDemoEnabled = (process.env.ALLOW_TIKTOK_LIVE_DEMO || '').trim() === 'true';
     if (
       payload.isMock ||
       payload.accessToken.startsWith('mock_') ||
       process.env.MOCK_API_MODE === 'true' ||
-      process.env.DISABLE_REAL_PUBLISHING === 'true' ||
-      process.env.STAGING_MODE === 'true'
+      (!isLiveDemoEnabled && (process.env.DISABLE_REAL_PUBLISHING === 'true' || process.env.STAGING_MODE === 'true'))
     ) {
       const mockId = `tt_v_${Date.now()}`;
       return {
@@ -290,12 +290,34 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
 
       console.log(`[TikTok Direct Post] Using transfer method: ${sourceInfo.source} for media host '${mediaHost}'`);
 
+      // Resolve requested privacy level
+      let requestedPrivacy = payload.visibility || 'PUBLIC_TO_EVERYONE';
+      if (requestedPrivacy === 'PUBLIC') requestedPrivacy = 'PUBLIC_TO_EVERYONE';
+      if (requestedPrivacy === 'PRIVATE') requestedPrivacy = 'SELF_ONLY';
+      if (requestedPrivacy === 'FRIENDS') requestedPrivacy = 'MUTUAL_FOLLOW_FRIENDS';
+
+      // Respect TikTok creator privacy options: Never silently change the requested privacy.
+      if (!isInboxDraft && creatorInfo?.privacyLevelOptions && creatorInfo.privacyLevelOptions.length > 0) {
+        if (!creatorInfo.privacyLevelOptions.includes(requestedPrivacy)) {
+          const allowedList = creatorInfo.privacyLevelOptions.join(', ');
+          const privacyErrorMsg =
+            `TikTok Privacy Validation: The selected privacy level '${payload.visibility}' is not permitted by TikTok for your creator account. ` +
+            `Permitted options: [${allowedList}]. If your app is in Sandbox / Development mode, please select 'Private (Self Only)' or 'Creator Inbox' in TikTok Settings.`;
+          console.warn(`[TikTok Direct Post Privacy Error] ${privacyErrorMsg}`);
+          return {
+            success: false,
+            errorCode: 'TIKTOK_PRIVACY_NOT_ALLOWED',
+            errorMessage: privacyErrorMsg,
+          };
+        }
+      }
+
       let requestBody: any = isInboxDraft
         ? { source_info: sourceInfo }
         : {
             post_info: {
               title: `${payload.caption} ${payload.hashtags || ''}`.trim(),
-              privacy_level: payload.visibility || creatorInfo?.privacyLevelOptions?.[0] || 'PUBLIC_TO_EVERYONE',
+              privacy_level: requestedPrivacy,
               disable_comment: !(payload.metadata?.allowComments ?? true),
               disable_duet: !(payload.metadata?.allowDuet ?? true),
               disable_stitch: !(payload.metadata?.allowStitch ?? true),

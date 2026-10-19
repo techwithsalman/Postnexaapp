@@ -33,20 +33,20 @@ export function getTikTokClientSecret(): string {
 }
 
 export function getTikTokRedirectUri(baseUrl?: string): string {
-  const envUri = sanitizeEnv(process.env.TIKTOK_REDIRECT_URI);
+  const envUri = sanitizeEnv(getEnv('TIKTOK_REDIRECT_URI') || process.env.TIKTOK_REDIRECT_URI);
   if (envUri) return envUri;
 
-  const appUrl = baseUrl || sanitizeEnv(process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL);
+  const appUrl = baseUrl || sanitizeEnv(getEnv('NEXT_PUBLIC_APP_URL') || getEnv('APP_URL') || process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL);
   if (appUrl) {
     const cleanAppUrl = appUrl.replace(/\/+$/, '');
     return `${cleanAppUrl}/tiktok/callback/`;
   }
 
-  return (process.env.NODE_ENV === 'production' ? 'https://app.postnexa.world/tiktok/callback/' : 'http://localhost:3000/tiktok/callback/');
+  return ((getEnv('NODE_ENV') || process.env.NODE_ENV) === 'production' ? 'https://app.postnexa.world/tiktok/callback/' : 'http://localhost:3000/tiktok/callback/');
 }
 
 export function getTikTokScopes(): string {
-  const envScopes = sanitizeEnv(process.env.TIKTOK_SCOPES);
+  const envScopes = sanitizeEnv(getEnv('TIKTOK_SCOPES') || process.env.TIKTOK_SCOPES);
   return envScopes || 'user.info.basic,video.upload,video.publish';
 }
 
@@ -63,7 +63,7 @@ export function isRealTikTokConfigured(): boolean {
 
 export function isTikTokSandbox(): boolean {
   const clientKey = getTikTokClientKey();
-  return clientKey.startsWith('sb') || sanitizeEnv(process.env.TIKTOK_ENVIRONMENT).toLowerCase() === 'sandbox';
+  return clientKey.startsWith('sb') || sanitizeEnv(getEnv('TIKTOK_ENVIRONMENT') || process.env.TIKTOK_ENVIRONMENT).toLowerCase() === 'sandbox';
 }
 
 export function getTikTokEnvironmentInfo(baseUrl?: string) {

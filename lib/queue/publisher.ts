@@ -5,6 +5,7 @@ import { assertWorkspaceActive } from '../billing';
 import { resolveMediaAccessUrl } from '../storage/r2';
 import { safeCleanupMediaAsset } from '../storage/r2-cleanup';
 import { refreshTikTokToken } from '../tiktok-oauth';
+import { getEnv } from '../env';
 import {
   assertMetaAccountTokenUsable,
   isLikelyMetaTokenError,
@@ -684,18 +685,46 @@ export class PublishingEngine {
           console.log(`[QUEUE] Platform publish started for ${pPost.platform}`);
         }
         const isStagingGuard =
-          process.env.DISABLE_REAL_PUBLISHING === 'true' ||
-          process.env.STAGING_MODE === 'true';
+          getEnv('DISABLE_REAL_PUBLISHING') === 'true' ||
+          getEnv('STAGING_MODE') === 'true';
+
+        // Controlled TikTok Demo Mode:
+        // Real publishing is ONLY permitted for TikTok when ALLOW_TIKTOK_LIVE_DEMO === 'true'
+        // and optionally matching TIKTOK_DEMO_USERNAME or TIKTOK_DEMO_ACCOUNT_ID.
+        // All other platforms (INSTAGRAM, FACEBOOK, YOUTUBE, LINKEDIN, X, PINTEREST)
+        // are ALWAYS intercepted and simulated so existing platforms remain 100% protected.
+        const isTikTok = pPost.platform === 'TIKTOK';
+        const isLiveDemoEnabled = getEnv('ALLOW_TIKTOK_LIVE_DEMO') === 'true';
+
+        const demoUsername = getEnv('TIKTOK_DEMO_USERNAME').trim().toLowerCase().replace(/^@/, '');
+        const demoAccountId = getEnv('TIKTOK_DEMO_ACCOUNT_ID').trim();
+
+        const currentUsername = (pPost.socialAccount.username || '').trim().toLowerCase().replace(/^@/, '');
+        const currentPlatformId = (pPost.socialAccount.platformAccountId || '').trim();
+        const currentDbAccountId = (pPost.socialAccount.id || '').trim();
+
+        const isAuthorizedTikTokDemoAccount =
+          isLiveDemoEnabled &&
+          isTikTok &&
+          Boolean(
+            (!demoUsername && !demoAccountId) ||
+            (demoUsername && currentUsername === demoUsername) ||
+            (demoAccountId && (currentPlatformId === demoAccountId || currentDbAccountId === demoAccountId))
+          );
+
+        // Real publishing is only performed if authorized for TikTok live demo, or if staging guard is inactive.
+        // Non-TikTok platforms (Facebook, Instagram, etc.) are ALWAYS simulated when staging guard is active.
+        const shouldSimulate = isAuthorizedTikTokDemoAccount ? false : (isStagingGuard || !isTikTok);
 
         let result;
-        if (isStagingGuard) {
-          console.log(`[STAGING GUARD] Real publishing to ${pPost.platform} intercepted and safely simulated.`);
+        if (shouldSimulate) {
+          console.log(`[PUBLISHING GUARD] Real publishing to ${pPost.platform} intercepted and safely simulated.`);
           result = {
             success: true,
             status: (pPost.platform === 'TIKTOK' && metadataObj?.postMode === 'INBOX') ? ('INBOX_DRAFT' as const) : ('PUBLISHED' as const),
-            externalPostId: `staging_sim_${Date.now()}_${pPost.id}`,
-            externalPostUrl: `https://postnexa-stage.workers.dev/simulated/${pPost.platform.toLowerCase()}/${pPost.id}`,
-            statusMessage: `[STAGING SIMULATION] Real ${pPost.platform} broadcast safely blocked by staging guard`,
+            externalPostId: `sim_${Date.now()}_${pPost.id}`,
+            externalPostUrl: `https://app.postnexa.world/simulated/${pPost.platform.toLowerCase()}/${pPost.id}`,
+            statusMessage: `[SIMULATION] Real ${pPost.platform} broadcast safely blocked by publishing guard`,
           };
         } else {
           result = await adapter.publishPost({
