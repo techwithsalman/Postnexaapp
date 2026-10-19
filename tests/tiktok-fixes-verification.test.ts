@@ -254,6 +254,16 @@ async function runTests() {
   assert.strictEqual(resSuccess.success, true);
   assert.ok(resSuccess.externalPostUrl?.includes('post_111'));
 
+  // 5a-2. PUBLISH_COMPLETE -> PUBLISHED (Live TikTok Production API status)
+  (global as any).fetch = async () => ({
+    ok: true,
+    json: async () => ({ data: { status: 'PUBLISH_COMPLETE', public_post_ids: ['post_complete_999'] } }),
+  });
+  const resComplete = await adapter.checkExistingPublishStatus('pub_complete_999', 'token_complete');
+  assert.strictEqual(resComplete.status, 'PUBLISHED');
+  assert.strictEqual(resComplete.success, true);
+  assert.ok(resComplete.externalPostUrl?.includes('post_complete_999'));
+
   // 5b. SEND_TO_USER_INBOX -> INBOX_DRAFT
   (global as any).fetch = async () => ({
     ok: true,
@@ -291,7 +301,7 @@ async function runTests() {
   assert.strictEqual(resNetErr.success, true);
   assert.strictEqual(resNetErr.externalPostId, 'pub_555');
 
-  console.log('✔ Test 5 Passed: All status mappings (SUCCESS, INBOX, PROCESSING, FAILED, NetError) behave correctly.\n');
+  console.log('✔ Test 5 Passed: All status mappings (PUBLISH_COMPLETE, SUCCESS, INBOX, PROCESSING, FAILED, NetError) behave correctly.\n');
 
   // -------------------------------------------------------------
   // Test 6: getPostStatus Enhanced Mapping
@@ -313,7 +323,15 @@ async function runTests() {
   assert.strictEqual(statusResPub.status, 'PUBLISHED');
   assert.strictEqual(statusResPub.publicPostId, 'live_vid_789');
 
-  console.log('✔ Test 6 Passed: getPostStatus cleanly handles INBOX_DRAFT and PUBLISHED.\n');
+  (global as any).fetch = async () => ({
+    ok: true,
+    json: async () => ({ data: { status: 'PUBLISH_COMPLETE', public_post_id: 'live_vid_999' } }),
+  });
+  const statusResPubComplete = await adapter.getPostStatus('pub_live_test_complete', 'token_complete');
+  assert.strictEqual(statusResPubComplete.status, 'PUBLISHED');
+  assert.strictEqual(statusResPubComplete.publicPostId, 'live_vid_999');
+
+  console.log('✔ Test 6 Passed: getPostStatus cleanly handles PUBLISH_COMPLETE, INBOX_DRAFT, and PUBLISHED.\n');
 
   console.log('=== ALL 6 TIKTOK FIXES VERIFICATION TESTS PASSED SUCCESSFULLY! ===');
 }

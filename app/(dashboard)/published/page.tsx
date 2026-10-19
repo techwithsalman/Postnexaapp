@@ -100,6 +100,11 @@ export default function PublishedPostsPage() {
           setPosts((prev) =>
             prev.map((p) => (p.id === data.post.id ? data.post : p))
           );
+          try {
+            router.refresh();
+          } catch {
+            // non-blocking
+          }
         }
       }
     } catch (e) {

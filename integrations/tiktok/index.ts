@@ -519,12 +519,16 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         const statusData = await statusRes.json();
         if (statusRes.ok && statusData.data) {
           pollStatus = statusData.data.status;
-          publicPostId = statusData.data.public_post_id || statusData.data.video_id;
+          publicPostId =
+            statusData.data.public_post_id ||
+            (Array.isArray(statusData.data.public_post_ids) ? statusData.data.public_post_ids[0] : null) ||
+            statusData.data.video_id;
           failReason = statusData.data.fail_reason;
 
           // Break immediately on terminal statuses.
           // Do NOT break on 'PROCESSING_UPLOAD' or 'PROCESSING_DOWNLOAD' — these are active intermediate processing states.
           if (
+            pollStatus === 'PUBLISH_COMPLETE' ||
             pollStatus === 'SUCCESS' ||
             pollStatus === 'PUBLISHED' ||
             pollStatus === 'SEND_TO_USER_INBOX' ||
@@ -546,7 +550,10 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         };
       }
 
-      const isPubliclyPublished = pollStatus === 'SUCCESS' || pollStatus === 'PUBLISHED';
+      const isPubliclyPublished =
+        pollStatus === 'PUBLISH_COMPLETE' ||
+        pollStatus === 'SUCCESS' ||
+        pollStatus === 'PUBLISHED';
       const isInboxDraftStatus = pollStatus === 'SEND_TO_USER_INBOX' || isInboxDraft;
 
       const finalStatus = isPubliclyPublished
@@ -622,12 +629,19 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
 
       const statusData = await statusRes.json().catch(() => ({}));
       const pollStatus = statusData.data?.status || 'UNKNOWN';
-      const publicPostId = statusData.data?.public_post_id || statusData.data?.video_id;
+      const publicPostId =
+        statusData.data?.public_post_id ||
+        (Array.isArray(statusData.data?.public_post_ids) ? statusData.data?.public_post_ids[0] : null) ||
+        statusData.data?.video_id;
       const failReason = statusData.data?.fail_reason;
 
       console.log(`[TikTok Existing Post Status] ID: ${publishId}, Status: ${pollStatus}`);
 
-      if (pollStatus === 'SUCCESS' || pollStatus === 'PUBLISHED') {
+      if (
+        pollStatus === 'PUBLISH_COMPLETE' ||
+        pollStatus === 'SUCCESS' ||
+        pollStatus === 'PUBLISHED'
+      ) {
         return {
           success: true,
           status: 'PUBLISHED',
@@ -666,7 +680,9 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         status: isInboxDraftFallback ? 'INBOX_DRAFT' : 'PROCESSING',
         statusMessage: isInboxDraftFallback
           ? 'Sent to TikTok Creator Inbox (Draft upload)'
-          : `TikTok video is processing (${pollStatus})`,
+          : (pollStatus === 'PROCESSING_UPLOAD' || pollStatus === 'PROCESSING_DOWNLOAD'
+              ? 'TikTok video is currently processing on TikTok servers...'
+              : `TikTok video is processing (${pollStatus})`),
         externalPostId: publishId,
       };
     } catch (err: any) {
@@ -697,9 +713,16 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
 
       const statusData = await statusRes.json();
       const status = statusData.data?.status || 'UNKNOWN';
-      const publicPostId = statusData.data?.public_post_id || statusData.data?.video_id;
+      const publicPostId =
+        statusData.data?.public_post_id ||
+        (Array.isArray(statusData.data?.public_post_ids) ? statusData.data?.public_post_ids[0] : null) ||
+        statusData.data?.video_id;
 
-      if (status === 'SUCCESS' || status === 'PUBLISHED') {
+      if (
+        status === 'PUBLISH_COMPLETE' ||
+        status === 'SUCCESS' ||
+        status === 'PUBLISHED'
+      ) {
         return { status: 'PUBLISHED', publicPostId };
       } else if (status === 'SEND_TO_USER_INBOX') {
         return { status: 'INBOX_DRAFT', publicPostId, errorMessage: 'Sent to TikTok Creator Inbox (Draft upload)' };
@@ -708,7 +731,9 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
       } else {
         return {
           status: 'PROCESSING',
-          errorMessage: `TikTok processing status: ${status}`,
+          errorMessage: status === 'PROCESSING_UPLOAD' || status === 'PROCESSING_DOWNLOAD'
+            ? 'TikTok video is currently processing on TikTok servers...'
+            : `TikTok processing status: ${status}`,
         };
       }
     } catch (err: any) {

@@ -268,13 +268,25 @@ export class PublishingEngine {
 
             const statusData = await statusRes.json().catch(() => ({}));
             const pollStatus = statusData.data?.status;
-            const publicPostId = statusData.data?.public_post_id || statusData.data?.video_id;
+            const publicPostId =
+              statusData.data?.public_post_id ||
+              (Array.isArray(statusData.data?.public_post_ids) ? statusData.data?.public_post_ids[0] : null) ||
+              statusData.data?.video_id;
 
             console.log(`[RECONCILE] TikTok publish_id ${pPost.externalPostId} status: ${pollStatus || 'UNKNOWN'}`);
 
-            if (pollStatus === 'SUCCESS' || pollStatus === 'PUBLISHED') {
+            if (
+              pollStatus === 'PUBLISH_COMPLETE' ||
+              pollStatus === 'SUCCESS' ||
+              pollStatus === 'PUBLISHED'
+            ) {
               newChildStatus = 'PUBLISHED';
-              const postUrl = publicPostId ? `https://www.tiktok.com/@creator/video/${publicPostId}` : 'https://www.tiktok.com/';
+              const username = pPost.socialAccount?.username
+                ? `@${pPost.socialAccount.username.replace(/^@/, '')}`
+                : '@creator';
+              const postUrl = publicPostId
+                ? `https://www.tiktok.com/${username}/video/${publicPostId}`
+                : pPost.externalPostUrl || `https://www.tiktok.com/${username}`;
               await prisma.platformPost.update({
                 where: { id: pPost.id },
                 data: {

@@ -295,18 +295,31 @@ export async function POST(
 
             if (statusRes.ok && statusData.data) {
               const rawStatus = statusData.data.status || '';
-              const publicPostId = statusData.data.public_post_id || statusData.data.video_id;
+              const publicPostId =
+                statusData.data.public_post_id ||
+                (Array.isArray(statusData.data.public_post_ids) ? statusData.data.public_post_ids[0] : null) ||
+                statusData.data.video_id;
               const failReason = statusData.data.fail_reason;
 
-              if (rawStatus === 'SUCCESS' || rawStatus === 'PUBLISHED') {
+              const isPublished =
+                rawStatus === 'PUBLISH_COMPLETE' ||
+                rawStatus === 'SUCCESS' ||
+                rawStatus === 'PUBLISHED';
+
+              if (isPublished) {
+                const username = pPost.socialAccount?.username
+                  ? `@${pPost.socialAccount.username.replace(/^@/, '')}`
+                  : '@creator';
+                const postUrl = publicPostId
+                  ? `https://www.tiktok.com/${username}/video/${publicPostId}`
+                  : pPost.externalPostUrl || `https://www.tiktok.com/${username}`;
+
                 await prisma.platformPost.update({
                   where: { id: pPost.id },
                   data: {
                     status: 'PUBLISHED',
                     errorMessage: null,
-                    externalPostUrl: publicPostId
-                      ? `https://www.tiktok.com/@creator/video/${publicPostId}`
-                      : pPost.externalPostUrl || `https://www.tiktok.com/`,
+                    externalPostUrl: postUrl,
                   },
                 });
               } else if (rawStatus === 'FAILED') {
@@ -331,7 +344,9 @@ export async function POST(
                 const nextStatus = isAlreadyInboxDraft ? 'INBOX_DRAFT' : 'PROCESSING';
                 const statusMessage = isAlreadyInboxDraft
                   ? (pPost.errorMessage || 'Sent to TikTok Creator Inbox (Draft upload)')
-                  : `TikTok Status: ${rawStatus}`;
+                  : (rawStatus === 'PROCESSING_UPLOAD' || rawStatus === 'PROCESSING_DOWNLOAD'
+                      ? 'TikTok video is currently processing on TikTok servers...'
+                      : `TikTok Status: ${rawStatus}`);
 
                 await prisma.platformPost.update({
                   where: { id: pPost.id },
@@ -394,7 +409,7 @@ export async function POST(
       where: { id: contentPost.id },
       data: {
         status: finalStatus,
-        publishedAt: finalStatus === 'PUBLISHED' ? new Date() : contentPost.publishedAt,
+        publishedAt: finalStatus === 'PUBLISHED' ? (contentPost.publishedAt || new Date()) : contentPost.publishedAt,
       },
       include: {
         mediaAsset: true,
