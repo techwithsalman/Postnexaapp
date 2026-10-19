@@ -38,11 +38,17 @@ export function isRetryablePublishError(errorCode?: string | null, errorMessage?
     code.includes('PERMISSION') ||
     code.includes('INVALID_OAUTH') ||
     code.includes('IG_MEDIA_REQUIRED') ||
+    code.includes('URL_OWNERSHIP') ||
+    code.includes('PRIVACY_NOT_ALLOWED') ||
+    code.includes('MEDIA_BUFFER') ||
     msg.includes('expired') ||
     msg.includes('reconnect') ||
     msg.includes('permission') ||
     msg.includes('not authorized') ||
-    msg.includes('does not have permission')
+    msg.includes('does not have permission') ||
+    msg.includes('ownership') ||
+    msg.includes('unverified') ||
+    msg.includes('privacy')
   ) {
     return false;
   }

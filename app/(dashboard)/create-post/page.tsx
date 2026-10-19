@@ -970,13 +970,13 @@ export default function CreatePostPage() {
 
       setPublishSuccess(data.publishResult);
 
-        if (data.publishResult?.overallStatus !== 'FAILED') {
-          // Reset the form fields underneath the success banner
-          setMasterCaption('');
-          setMediaFile(null);
-          setPlatformSettings(createDefaultPlatformSettings());
-          setSyncCaptions(true);
-        }
+      if (data.publishResult?.overallStatus === 'PUBLISHED' || data.publishResult?.overallStatus === 'INBOX_DRAFT') {
+        // Reset the form fields ONLY upon genuine completion or draft upload
+        setMasterCaption('');
+        setMediaFile(null);
+        setPlatformSettings(createDefaultPlatformSettings());
+        setSyncCaptions(true);
+      }
     } catch (err: any) {
       setDiagnosticError(err.message || 'Error publishing post', 'PUBLISH_POST');
     } finally {
@@ -1118,6 +1118,8 @@ export default function CreatePostPage() {
                 ? 'bg-rose-50 border-rose-200 text-rose-950'
                 : publishSuccess.overallStatus === 'PARTIALLY_FAILED'
                 ? 'bg-amber-50 border-amber-200 text-amber-950'
+                : publishSuccess.overallStatus === 'RETRYING'
+                ? 'bg-amber-50 border-amber-200 text-amber-950'
                 : publishSuccess.overallStatus === 'PROCESSING'
                 ? 'bg-orange-50 border-orange-200 text-orange-950'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-950'
@@ -1129,6 +1131,8 @@ export default function CreatePostPage() {
                   <AlertCircle className="w-6 h-6 text-rose-600" />
                 ) : publishSuccess.overallStatus === 'PARTIALLY_FAILED' ? (
                   <AlertCircle className="w-6 h-6 text-amber-600" />
+                ) : publishSuccess.overallStatus === 'RETRYING' ? (
+                  <Clock className="w-6 h-6 text-amber-600" />
                 ) : publishSuccess.overallStatus === 'PROCESSING' ? (
                   <Clock className="w-6 h-6 text-[#F16A21]" />
                 ) : (
@@ -1139,6 +1143,8 @@ export default function CreatePostPage() {
                     ? 'Publishing Failed'
                     : publishSuccess.overallStatus === 'PARTIALLY_FAILED'
                     ? 'Publishing Partially Failed'
+                    : publishSuccess.overallStatus === 'RETRYING'
+                    ? 'Publishing Encountered Platform Error (Retry Scheduled)'
                     : publishSuccess.overallStatus === 'PROCESSING'
                     ? 'Uploaded to Creator Inbox / Processing'
                     : 'Publishing Completed'}
@@ -1147,19 +1153,23 @@ export default function CreatePostPage() {
               <button
                 onClick={() => {
                   setPublishSuccess(null);
-                  router.push('/published');
+                  router.push(publishSuccess.overallStatus === 'RETRYING' ? '/scheduled' : '/published');
                 }}
                 className={`text-xs md:text-sm hover:underline font-bold ${
                   publishSuccess.overallStatus === 'FAILED'
                     ? 'text-rose-700'
                     : publishSuccess.overallStatus === 'PARTIALLY_FAILED'
                     ? 'text-amber-700'
+                    : publishSuccess.overallStatus === 'RETRYING'
+                    ? 'text-amber-700'
                     : publishSuccess.overallStatus === 'PROCESSING'
                     ? 'text-[#F16A21]'
                     : 'text-emerald-700'
                 }`}
               >
-                View in Published Posts &rarr;
+                {publishSuccess.overallStatus === 'RETRYING'
+                  ? 'View in Scheduled / Retrying Posts →'
+                  : 'View in Published Posts →'}
               </button>
             </div>
 

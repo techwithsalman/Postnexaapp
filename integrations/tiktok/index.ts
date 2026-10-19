@@ -13,6 +13,7 @@ import {
 } from '../types';
 import { DEMO_SOCIAL_ACCOUNT_BY_PLATFORM } from '../../lib/platforms';
 import { refreshTikTokToken } from '../../lib/tiktok-oauth';
+import { getR2Bucket } from '../../lib/storage/r2';
 
 export interface TikTokCreatorInfo {
   creatorUsername?: string;
@@ -223,12 +224,41 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         payload.metadata?.postMode === 'INBOX' ||
         payload.metadata?.publishMode === 'INBOX';
 
-      // 2. Resolve video source & buffer (Local file vs Remote R2 / Presigned URL)
+      // 2. Resolve video source & buffer (Cloudflare R2 Native Binding -> Local File -> Remote HTTP)
       let localFilePath: string | null = null;
       let fileSize = 0;
       let videoBuffer: Buffer | null = null;
 
-      if (payload.mediaUrl) {
+      // Extract R2 object key if mediaUrl contains workspaces/
+      let r2ObjectKey: string | null = null;
+      if (payload.mediaUrl && payload.mediaUrl.includes('workspaces/')) {
+        const wsIdx = payload.mediaUrl.indexOf('workspaces/');
+        r2ObjectKey = payload.mediaUrl.substring(wsIdx).split('?')[0].replace(/^\/+/, '');
+      }
+
+      // 2a. Priority: Cloudflare R2 Native Bucket Binding (zero-network loopback, high-performance binary read)
+      if (r2ObjectKey) {
+        try {
+          const bucket = getR2Bucket();
+          if (bucket && typeof bucket.get === 'function') {
+            console.log(`[TikTok Direct Post] Reading video binary directly from Cloudflare R2 binding for key: ${r2ObjectKey}`);
+            const r2Obj = await bucket.get(r2ObjectKey);
+            if (r2Obj) {
+              const arrayBuffer = await r2Obj.arrayBuffer();
+              videoBuffer = Buffer.from(arrayBuffer);
+              fileSize = videoBuffer.length;
+              console.log(`[TikTok Direct Post] Successfully loaded video binary from R2 (${fileSize} bytes)`);
+            } else {
+              console.warn(`[TikTok Direct Post] R2 object not found for key: ${r2ObjectKey}`);
+            }
+          }
+        } catch (r2Err: any) {
+          console.warn(`[TikTok Direct Post Warning] Failed to read from R2 bucket binding:`, r2Err?.message || r2Err);
+        }
+      }
+
+      // 2b. Fallback: Local filesystem (for local dev / tests)
+      if (!videoBuffer && payload.mediaUrl) {
         let cleanPath = payload.mediaUrl;
         if (cleanPath.startsWith('http://') || cleanPath.startsWith('https://')) {
           try {
@@ -248,13 +278,15 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
             localFilePath = candidate2;
           }
         }
+        if (localFilePath && typeof fs?.readFileSync === 'function') {
+          fileSize = fs.statSync(localFilePath).size;
+          videoBuffer = fs.readFileSync(localFilePath);
+          console.log(`[TikTok Direct Post] Successfully loaded video binary from local filesystem (${fileSize} bytes)`);
+        }
       }
 
-      if (localFilePath && typeof fs?.readFileSync === 'function') {
-        fileSize = fs.statSync(localFilePath).size;
-        videoBuffer = fs.readFileSync(localFilePath);
-      } else if (payload.mediaUrl && (payload.mediaUrl.startsWith('http://') || payload.mediaUrl.startsWith('https://'))) {
-        // Fetch remote R2 / HTTP video buffer for FILE_UPLOAD flow
+      // 2c. Fallback: Remote HTTP fetch (for presigned URLs / external CDN)
+      if (!videoBuffer && payload.mediaUrl && (payload.mediaUrl.startsWith('http://') || payload.mediaUrl.startsWith('https://'))) {
         try {
           const fetchRes = await fetch(payload.mediaUrl);
           if (fetchRes.ok) {
@@ -262,33 +294,48 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
             videoBuffer = Buffer.from(arrayBuffer);
             fileSize = videoBuffer.length;
             console.log(`[TikTok Direct Post] Successfully fetched remote media buffer (${fileSize} bytes) from host '${mediaHost}'`);
+          } else {
+            console.warn(`[TikTok Direct Post Warning] Remote fetch returned HTTP ${fetchRes.status} for ${payload.mediaUrl}`);
           }
         } catch (fetchErr: any) {
           console.warn(`[TikTok Direct Post Warning] Failed to fetch remote media buffer from ${mediaHost}:`, fetchErr?.message);
         }
       }
 
-      // Step 3: Execute FILE_UPLOAD initialization (or PULL_FROM_URL fallback if buffer fetch was unavailable)
-      let initEndpoint = isInboxDraft
-        ? 'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/'
-        : 'https://open.tiktokapis.com/v2/post/publish/video/init/';
-
-      let sourceInfo: any;
-      if (videoBuffer && fileSize > 0) {
-        sourceInfo = {
-          source: 'FILE_UPLOAD',
-          video_size: fileSize,
-          chunk_size: fileSize,
-          total_chunk_count: 1,
-        };
-      } else {
-        sourceInfo = {
-          source: 'PULL_FROM_URL',
-          video_url: payload.mediaUrl,
+      // Verify that videoBuffer was successfully obtained before initializing
+      if (!videoBuffer || fileSize <= 0) {
+        const missingMediaError =
+          `TikTok Video Upload Error: Unable to read video binary for FILE_UPLOAD flow. ` +
+          `The video file could not be retrieved from Cloudflare R2 storage or media URL. ` +
+          `TikTok requires binary FILE_UPLOAD because public domain ownership is unverified on TikTok Developer Portal.`;
+        console.error(`[TikTok Direct Post Error] ${missingMediaError}`);
+        return {
+          success: false,
+          errorCode: 'TIKTOK_MEDIA_BUFFER_UNAVAILABLE',
+          errorMessage: missingMediaError,
         };
       }
 
-      console.log(`[TikTok Direct Post] Using transfer method: ${sourceInfo.source} for media host '${mediaHost}'`);
+      // Step 3: Compute chunking according to TikTok's official FILE_UPLOAD specification
+      // - Files under 10MB: Single chunk (chunk_size = fileSize, total_chunk_count = 1)
+      // - Files 10MB+: 10MB chunks, total_chunk_count = Math.floor(fileSize / chunkSize), final chunk absorbs remainder
+      const CHUNK_SIZE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
+      let chunkSize = fileSize;
+      let totalChunkCount = 1;
+
+      if (fileSize > CHUNK_SIZE_THRESHOLD) {
+        chunkSize = CHUNK_SIZE_THRESHOLD;
+        totalChunkCount = Math.floor(fileSize / chunkSize) || 1;
+      }
+
+      const sourceInfo = {
+        source: 'FILE_UPLOAD',
+        video_size: fileSize,
+        chunk_size: chunkSize,
+        total_chunk_count: totalChunkCount,
+      };
+
+      console.log(`[TikTok Direct Post] Using FILE_UPLOAD transfer: video_size=${fileSize}, chunk_size=${chunkSize}, total_chunks=${totalChunkCount} for media host '${mediaHost}'`);
 
       // Resolve requested privacy level
       let requestedPrivacy = payload.visibility || 'PUBLIC_TO_EVERYONE';
@@ -324,6 +371,10 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
             },
             source_info: sourceInfo,
           };
+
+      const initEndpoint = isInboxDraft
+        ? 'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/'
+        : 'https://open.tiktokapis.com/v2/post/publish/video/init/';
 
       let res = await fetch(initEndpoint, {
         method: 'POST',
@@ -407,26 +458,39 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
           };
         }
 
-        const uploadRes = await fetch(uploadUrl, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'video/mp4',
-            'Content-Range': `bytes 0-${fileSize - 1}/${fileSize}`,
-            'Content-Length': String(fileSize),
-          },
-          body: new Uint8Array(videoBuffer),
-        });
+        const totalChunks = sourceInfo.total_chunk_count || 1;
+        const uploadChunkSize = sourceInfo.chunk_size || fileSize;
 
-        if (uploadRes.status !== 200 && uploadRes.status !== 201) {
-          const uploadErrText = await uploadRes.text().catch(() => '');
-          const sanitizedErrText = uploadErrText.replace(/sig=[^&]+/g, 'sig=[REDACTED]');
-          const binaryErrMsg = `TikTok Error [Step: Binary Transfer (PUT upload_url)] (HTTP ${uploadRes.status}): ${sanitizedErrText || 'Binary transfer failed'}`;
-          console.error(`[TikTok Direct Post Binary Error] ${binaryErrMsg}`);
-          return {
-            success: false,
-            errorCode: 'TIKTOK_BINARY_UPLOAD_FAILED',
-            errorMessage: binaryErrMsg,
-          };
+        for (let i = 0; i < totalChunks; i++) {
+          const start = i * uploadChunkSize;
+          const end = i === totalChunks - 1 ? fileSize - 1 : start + uploadChunkSize - 1;
+          const chunkBuf = videoBuffer.subarray(start, end + 1);
+
+          console.log(
+            `[TikTok Direct Post] Uploading binary chunk ${i + 1}/${totalChunks} (${chunkBuf.length} bytes, range: bytes ${start}-${end}/${fileSize})...`
+          );
+
+          const uploadRes = await fetch(uploadUrl, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'video/mp4',
+              'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+              'Content-Length': String(chunkBuf.length),
+            },
+            body: new Uint8Array(chunkBuf),
+          });
+
+          if (uploadRes.status !== 200 && uploadRes.status !== 201) {
+            const uploadErrText = await uploadRes.text().catch(() => '');
+            const sanitizedErrText = uploadErrText.replace(/sig=[^&]+/g, 'sig=[REDACTED]');
+            const binaryErrMsg = `TikTok Error [Step: Binary Transfer (PUT upload_url chunk ${i + 1}/${totalChunks})] (HTTP ${uploadRes.status}): ${sanitizedErrText || 'Binary transfer failed'}`;
+            console.error(`[TikTok Direct Post Binary Error] ${binaryErrMsg}`);
+            return {
+              success: false,
+              errorCode: 'TIKTOK_BINARY_UPLOAD_FAILED',
+              errorMessage: binaryErrMsg,
+            };
+          }
         }
       }
 
