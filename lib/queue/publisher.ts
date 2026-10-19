@@ -41,6 +41,10 @@ export function isRetryablePublishError(errorCode?: string | null, errorMessage?
     code.includes('URL_OWNERSHIP') ||
     code.includes('PRIVACY_NOT_ALLOWED') ||
     code.includes('MEDIA_BUFFER') ||
+    code.includes('INVALID_PARAMS') ||
+    code.includes('CHUNK_SIZE') ||
+    code.includes('INVALID_ARGUMENT') ||
+    code.includes('BAD_REQUEST') ||
     msg.includes('expired') ||
     msg.includes('reconnect') ||
     msg.includes('permission') ||
@@ -48,7 +52,13 @@ export function isRetryablePublishError(errorCode?: string | null, errorMessage?
     msg.includes('does not have permission') ||
     msg.includes('ownership') ||
     msg.includes('unverified') ||
-    msg.includes('privacy')
+    msg.includes('privacy') ||
+    msg.includes('invalid_params') ||
+    msg.includes('chunk size') ||
+    msg.includes('chunk_size') ||
+    msg.includes('invalid parameter') ||
+    msg.includes('the chunk size is invalid') ||
+    msg.includes('bad request')
   ) {
     return false;
   }

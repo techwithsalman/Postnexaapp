@@ -26,6 +26,62 @@ export interface TikTokCreatorInfo {
   maxVideoPostDurationSec?: number;
 }
 
+/**
+ * Calculates chunk_size and total_chunk_count according to TikTok Content Posting API specifications:
+ * - Each chunk must be at least 5 MB (5,242,880 bytes) and at most 64 MB (67,108,864 bytes).
+ * - Videos with total size < 5 MB must be uploaded as a whole in 1 single chunk (chunk_size = video_size, total_chunk_count = 1).
+ * - When total_chunk_count is 1, chunk_size MUST EQUAL video_size.
+ * - When total_chunk_count > 1, total_chunk_count MUST equal Math.floor(video_size / chunk_size).
+ * - The final chunk can absorb trailing remainder bytes (up to 128 MB).
+ * - Files under 20 MB (including 10–20 MB files such as 10.86 MB) cannot be cleanly divided into 10 MB multi-chunks
+ *   because Math.floor(fileSize / 10 MB) is 1. Under TikTok specification, declaring total_chunk_count = 1 with a
+ *   chunk_size smaller than video_size triggers HTTP 400 "The chunk size is invalid".
+ *   Therefore, files under 20 MB are uploaded as a whole (chunk_size = fileSize, total_chunk_count = 1), well within
+ *   TikTok's 64 MB single-chunk limit.
+ */
+export function calculateTikTokChunks(fileSize: number): {
+  chunkSize: number;
+  totalChunkCount: number;
+} {
+  const TARGET_CHUNK_SIZE = 10 * 1024 * 1024; // 10 MB
+  const MAX_CHUNK_SIZE = 64 * 1024 * 1024; // 64 MB
+
+  if (fileSize <= 0) {
+    return { chunkSize: 0, totalChunkCount: 1 };
+  }
+
+  // Any file under 20 MB: upload as a single chunk where chunk_size === fileSize.
+  // This satisfies both the < 5 MB requirement and the single-chunk rule (chunk_size == video_size when count == 1).
+  if (fileSize < 2 * TARGET_CHUNK_SIZE) {
+    return {
+      chunkSize: fileSize,
+      totalChunkCount: 1,
+    };
+  }
+
+  // Files >= 20 MB: split into chunks of TARGET_CHUNK_SIZE (10 MB).
+  let chunkSize = TARGET_CHUNK_SIZE;
+  let totalChunkCount = Math.floor(fileSize / chunkSize);
+
+  // TikTok enforces a maximum of 1,000 chunks
+  if (totalChunkCount > 1000) {
+    chunkSize = Math.min(MAX_CHUNK_SIZE, Math.ceil(fileSize / 1000));
+    totalChunkCount = Math.floor(fileSize / chunkSize);
+  }
+
+  if (totalChunkCount <= 1) {
+    return {
+      chunkSize: fileSize,
+      totalChunkCount: 1,
+    };
+  }
+
+  return {
+    chunkSize,
+    totalChunkCount,
+  };
+}
+
 export class TikTokAdapter implements ISocialPlatformAdapter {
   readonly platform: SocialPlatformType = 'TIKTOK';
 
@@ -317,16 +373,7 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
       }
 
       // Step 3: Compute chunking according to TikTok's official FILE_UPLOAD specification
-      // - Files under 10MB: Single chunk (chunk_size = fileSize, total_chunk_count = 1)
-      // - Files 10MB+: 10MB chunks, total_chunk_count = Math.floor(fileSize / chunkSize), final chunk absorbs remainder
-      const CHUNK_SIZE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
-      let chunkSize = fileSize;
-      let totalChunkCount = 1;
-
-      if (fileSize > CHUNK_SIZE_THRESHOLD) {
-        chunkSize = CHUNK_SIZE_THRESHOLD;
-        totalChunkCount = Math.floor(fileSize / chunkSize) || 1;
-      }
+      const { chunkSize, totalChunkCount } = calculateTikTokChunks(fileSize);
 
       const sourceInfo = {
         source: 'FILE_UPLOAD',
@@ -485,7 +532,8 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
             body: new Uint8Array(chunkBuf),
           });
 
-          if (uploadRes.status !== 200 && uploadRes.status !== 201) {
+          // Intermediate chunks return HTTP 206 (Partial Content); final chunk returns 201 (Created) or 200 (OK).
+          if (uploadRes.status !== 200 && uploadRes.status !== 201 && uploadRes.status !== 206) {
             const uploadErrText = await uploadRes.text().catch(() => '');
             const sanitizedErrText = uploadErrText.replace(/sig=[^&]+/g, 'sig=[REDACTED]');
             const binaryErrMsg = `TikTok Error [Step: Binary Transfer (PUT upload_url chunk ${i + 1}/${totalChunks})] (HTTP ${uploadRes.status}): ${sanitizedErrText || 'Binary transfer failed'}`;
