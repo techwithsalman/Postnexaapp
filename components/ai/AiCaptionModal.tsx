@@ -97,6 +97,8 @@ export function AiCaptionModal({
   const [creditsRemaining, setCreditsRemaining] = useState<number | null>(null);
   const [dailyQuota, setDailyQuota] = useState<{ limit: number; remaining: number; used: number } | null>(null);
   const [providerInfo, setProviderInfo] = useState<{ configured: boolean; provider: string } | null>(null);
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
+  const [adminOnly, setAdminOnly] = useState<boolean>(false);
 
   // Results state
   const [variations, setVariations] = useState<CaptionVariation[]>([]);
@@ -138,6 +140,8 @@ export function AiCaptionModal({
           configured: data.providerConfigured,
           provider: data.provider,
         });
+        if (typeof data.adminOnly === 'boolean') setAdminOnly(data.adminOnly);
+        if (typeof data.isAdmin === 'boolean') setIsAdmin(data.isAdmin);
         if (typeof data.dailyRemaining === 'number') {
           setDailyQuota({
             limit: data.dailyLimit || 20,
@@ -317,6 +321,19 @@ export function AiCaptionModal({
                 </span>
               </div>
             )}
+            {adminOnly && (
+              <div
+                className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                  isAdmin
+                    ? 'bg-purple-50 text-purple-800 border-purple-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+                title={isAdmin ? 'Administrator testing access granted' : 'Access restricted to administrators'}
+              >
+                <span className={`w-2 h-2 rounded-full ${isAdmin ? 'bg-purple-600' : 'bg-slate-400'}`} />
+                <span>{isAdmin ? 'Admin Mode' : 'Admin Testing Only'}</span>
+              </div>
+            )}
             <button
               onClick={onClose}
               className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors"
@@ -329,6 +346,20 @@ export function AiCaptionModal({
 
         {/* MODAL BODY */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {/* Admin-Only Testing Notice */}
+          {adminOnly && isAdmin === false && (
+            <div className="p-4 rounded-2xl bg-purple-50 border border-purple-200 text-purple-900 text-xs flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-purple-600 shrink-0 mt-0.5" />
+              <div>
+                <strong className="font-bold text-purple-950 block mb-0.5">
+                  Administrator Testing Mode Active
+                </strong>
+                <span>
+                  The AI Caption Generator is currently in private administrator verification mode. Public workspace access will open shortly.
+                </span>
+              </div>
+            </div>
+          )}
           {/* Daily Quota Exhaustion Alert */}
           {dailyQuota && dailyQuota.remaining === 0 && (
             <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-3">
@@ -515,13 +546,18 @@ export function AiCaptionModal({
               <button
                 type="button"
                 onClick={handleGenerate}
-                disabled={isLoading || !topic.trim() || dailyQuota?.remaining === 0}
+                disabled={isLoading || !topic.trim() || dailyQuota?.remaining === 0 || (adminOnly && isAdmin === false)}
                 className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-[#F16A21] hover:bg-[#e05d16] disabled:opacity-50 text-white font-bold text-sm shadow-md shadow-orange-500/20 hover:shadow-lg transition-all"
               >
                 {isLoading ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
                     <span>Writing 3 Variations...</span>
+                  </>
+                ) : adminOnly && isAdmin === false ? (
+                  <>
+                    <AlertCircle className="w-4 h-4" />
+                    <span>Admin Access Required</span>
                   </>
                 ) : dailyQuota && dailyQuota.remaining === 0 ? (
                   <>

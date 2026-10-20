@@ -68,13 +68,14 @@ export async function callGeminiApi(
   model: string
 ): Promise<string> {
   // Use secure authentication header (x-goog-api-key) rather than URL query parameters to avoid logging secrets
-  const cleanModel = model.replace(/^models\//, '');
+  const cleanModel = model.replace(/^models\//, '').trim();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
 
-  const payload = {
+  const payload: any = {
     contents: [
       {
-        parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
+        role: 'user',
+        parts: [{ text: userPrompt }],
       },
     ],
     generationConfig: {
@@ -85,7 +86,13 @@ export async function callGeminiApi(
     },
   };
 
-  const res = await fetch(url, {
+  if (systemPrompt && systemPrompt.trim().length > 0) {
+    payload.system_instruction = {
+      parts: [{ text: systemPrompt.trim() }],
+    };
+  }
+
+  let res = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -94,11 +101,38 @@ export async function callGeminiApi(
     body: JSON.stringify(payload),
   });
 
-  const data = await res.json().catch(() => ({}));
+  let data = await res.json().catch(() => ({}));
+
+  // Automatic Fallback: If 400 is returned mentioning system_instruction, retry with combined prompt and valid role: 'user'
+  if (
+    res.status === 400 &&
+    payload.system_instruction &&
+    typeof data?.error?.message === 'string' &&
+    data.error.message.toLowerCase().includes('system_instruction')
+  ) {
+    const fallbackPayload = {
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
+        },
+      ],
+      generationConfig: payload.generationConfig,
+    };
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(fallbackPayload),
+    });
+    data = await res.json().catch(() => ({}));
+  }
 
   if (!res.ok) {
     const errMsg = data?.error?.message || `Gemini API returned HTTP ${res.status}`;
-    console.error('[Gemini API Error]', res.status, errMsg);
+    console.error('[Gemini API Error]', res.status, errMsg, data?.error?.details || '');
     throw new AiServiceError(
       `Gemini generation failed: ${errMsg}`,
       data?.error?.status || 'GEMINI_ERROR',
@@ -106,7 +140,10 @@ export async function callGeminiApi(
     );
   }
 
-  const candidateText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  // Ensure we extract the actual output text and skip reasoning/thought parts (where thought: true)
+  const answerPart = parts.find((p: any) => !p.thought && typeof p.text === 'string') || parts[0];
+  const candidateText = answerPart?.text;
   if (!candidateText) {
     throw new AiServiceError('Gemini returned an empty response candidate.', 'GEMINI_EMPTY_RESPONSE', 502);
   }

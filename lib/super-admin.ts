@@ -61,3 +61,32 @@ export async function getPrimaryWorkspaceForUser(userId: string) {
 
   return membership?.workspace || null;
 }
+
+export async function isSuperAdminUser(userId: string, email?: string): Promise<boolean> {
+  const configuredSuperAdmin = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+  if (configuredSuperAdmin && email && email.trim().toLowerCase() === configuredSuperAdmin) {
+    return true;
+  }
+
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { systemRole: true, email: true },
+    });
+
+    if (!user) return false;
+
+    if (user.systemRole === 'SUPER_ADMIN') {
+      return true;
+    }
+
+    if (configuredSuperAdmin && user.email?.trim().toLowerCase() === configuredSuperAdmin) {
+      return true;
+    }
+  } catch (err) {
+    console.warn('[isSuperAdminUser DB Check Warning]', err instanceof Error ? err.message : err);
+    return false;
+  }
+
+  return false;
+}

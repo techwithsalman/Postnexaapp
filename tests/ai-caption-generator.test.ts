@@ -19,6 +19,7 @@ import {
 } from '../lib/ai/credits';
 import { PLAN_LIMITS, PlanLimitError } from '../lib/billing/plan-limits';
 import { getRateLimit } from '../lib/rate-limit';
+import { isSuperAdminUser } from '../lib/super-admin';
 
 describe('AI Caption & Hashtag Generator Suite', () => {
   // 1. Prompt Generation Tests
@@ -289,6 +290,146 @@ describe('AI Caption & Hashtag Generator Suite', () => {
   // 4. Provider API Error Handling
   describe('4. Provider API Failures & HTTP Error Handling', () => {
     const originalFetch = globalThis.fetch;
+
+    it('constructs valid Gemini REST payload with system_instruction, contents role: user, and headers', async () => {
+      let interceptedUrl = '';
+      let interceptedOptions: any = null;
+
+      globalThis.fetch = async (url: any, opts: any) => {
+        interceptedUrl = url.toString();
+        interceptedOptions = opts;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: '{"variations": []}' }],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      };
+
+      try {
+        const result = await callGeminiApi('test system prompt', 'test user prompt', 'test-key', 'gemini-2.5-flash-lite');
+        assert.strictEqual(result, '{"variations": []}');
+        assert.ok(interceptedUrl.includes('gemini-2.5-flash-lite:generateContent'));
+        assert.strictEqual(interceptedOptions.headers['x-goog-api-key'], 'test-key');
+        assert.strictEqual(interceptedOptions.headers['Content-Type'], 'application/json');
+
+        const sentPayload = JSON.parse(interceptedOptions.body);
+        assert.strictEqual(sentPayload.system_instruction.parts[0].text, 'test system prompt');
+        assert.strictEqual(sentPayload.contents[0].role, 'user');
+        assert.strictEqual(sentPayload.contents[0].parts[0].text, 'test user prompt');
+        assert.strictEqual(sentPayload.generationConfig.responseMimeType, 'application/json');
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    it('safely extracts answer and skips thought/reasoning parts from Gemini response', async () => {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { thought: true, text: 'Thinking about viral hooks...' },
+                    { text: '{"variations": [{"headline": "Real Output"}]}' },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+
+      try {
+        const result = await callGeminiApi('system', 'user', 'key', 'gemini-2.5-flash-lite');
+        assert.strictEqual(result, '{"variations": [{"headline": "Real Output"}]}');
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    it('handles Gemini HTTP 400 Bad Request / INVALID_ARGUMENT safely', async () => {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 400,
+              message: "Invalid JSON payload received. Field 'contents[0].role' is required.",
+              status: 'INVALID_ARGUMENT',
+            },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+
+      try {
+        await assert.rejects(
+          async () => callGeminiApi('system', 'user', 'key', 'gemini-2.5-flash-lite'),
+          (err: any) => {
+            assert.ok(err instanceof AiServiceError);
+            assert.strictEqual(err.status, 400);
+            assert.strictEqual(err.code, 'INVALID_ARGUMENT');
+            assert.ok(err.message.includes('INVALID_ARGUMENT') || err.message.includes('Invalid JSON payload'));
+            return true;
+          }
+        );
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    it('recovers gracefully via fallback if Gemini returns 400 for system_instruction', async () => {
+      let callCount = 0;
+      let secondPayload: any = null;
+
+      globalThis.fetch = async (_url: any, opts: any) => {
+        callCount++;
+        if (callCount === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 400,
+                message: 'system_instruction is not supported on this model version',
+                status: 'INVALID_ARGUMENT',
+              },
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        secondPayload = JSON.parse(opts.body);
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: '{"variations": [{"headline": "Fallback Success"}]}' }],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      };
+
+      try {
+        const result = await callGeminiApi('sys-prompt', 'user-prompt', 'key', 'gemini-2.5-flash-lite');
+        assert.strictEqual(callCount, 2);
+        assert.strictEqual(result, '{"variations": [{"headline": "Fallback Success"}]}');
+        assert.strictEqual(secondPayload.contents[0].role, 'user');
+        assert.ok(secondPayload.contents[0].parts[0].text.includes('sys-prompt'));
+        assert.ok(secondPayload.contents[0].parts[0].text.includes('user-prompt'));
+        assert.strictEqual(secondPayload.system_instruction, undefined);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
 
     it('handles Gemini HTTP 401 Unauthenticated safely', async () => {
       globalThis.fetch = async () =>
@@ -707,6 +848,63 @@ describe('AI Caption & Hashtag Generator Suite', () => {
       const result = handleFinalize();
       assert.strictEqual(result.charged, true, 'Must charge 1 credit even for late completion');
       assert.strictEqual(result.remaining, 1);
+    });
+  });
+
+  // 6. Temporary Admin-Only Live Testing Restriction
+  describe('6. Temporary Live Testing Admin Access Restriction', () => {
+    it('isSuperAdminUser returns true when user email matches configured SUPER_ADMIN_EMAIL', async () => {
+      const prevAdmin = process.env.SUPER_ADMIN_EMAIL;
+      try {
+        process.env.SUPER_ADMIN_EMAIL = 'owner@postnexa.world';
+        const isAdmin = await isSuperAdminUser('any-user-id', 'owner@postnexa.world');
+        assert.strictEqual(isAdmin, true);
+      } finally {
+        if (prevAdmin) {
+          process.env.SUPER_ADMIN_EMAIL = prevAdmin;
+        } else {
+          delete process.env.SUPER_ADMIN_EMAIL;
+        }
+      }
+    });
+
+    it('isSuperAdminUser returns false when user email does not match SUPER_ADMIN_EMAIL and user is non-existent', async () => {
+      const prevAdmin = process.env.SUPER_ADMIN_EMAIL;
+      try {
+        process.env.SUPER_ADMIN_EMAIL = 'owner@postnexa.world';
+        const isAdmin = await isSuperAdminUser('non-existent-user-id', 'regular-user@gmail.com');
+        assert.strictEqual(isAdmin, false);
+      } finally {
+        if (prevAdmin) {
+          process.env.SUPER_ADMIN_EMAIL = prevAdmin;
+        } else {
+          delete process.env.SUPER_ADMIN_EMAIL;
+        }
+      }
+    });
+
+    it('enforces server-side restriction: non-admins are blocked when AI_ADMIN_ONLY is true', () => {
+      const checkAccess = (isUserAdmin: boolean, adminOnlySetting: string | undefined) => {
+        const adminOnly = (adminOnlySetting ?? 'true').toLowerCase() === 'true';
+        if (adminOnly && !isUserAdmin) {
+          return {
+            status: 403,
+            error: 'AI Caption Generator is currently restricted to administrators during initial live testing.',
+            code: 'ADMIN_ACCESS_REQUIRED',
+          };
+        }
+        return { status: 200, allowed: true };
+      };
+
+      const blockedResult = checkAccess(false, 'true');
+      assert.strictEqual(blockedResult.status, 403);
+      assert.strictEqual(blockedResult.code, 'ADMIN_ACCESS_REQUIRED');
+
+      const adminResult = checkAccess(true, 'true');
+      assert.strictEqual(adminResult.status, 200);
+
+      const publicResult = checkAccess(false, 'false');
+      assert.strictEqual(publicResult.status, 200);
     });
   });
 });

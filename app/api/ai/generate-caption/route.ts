@@ -23,6 +23,7 @@ import {
   getAiCreditBalance,
   getGeminiQuotaStatus,
 } from '@/lib/ai/credits';
+import { isSuperAdminUser } from '@/lib/super-admin';
 
 const VALID_PLATFORMS: AiPlatform[] = [
   'TIKTOK',
@@ -75,6 +76,8 @@ export async function GET(req: NextRequest) {
     }
 
     const quotaStatus = await getGeminiQuotaStatus();
+    const adminOnlyEnforced = (process.env.AI_ADMIN_ONLY ?? 'true').toLowerCase() === 'true';
+    const isUserAdmin = await isSuperAdminUser(session.userId, session.email);
 
     return NextResponse.json({
       creditsRemaining: balance.remaining,
@@ -89,6 +92,8 @@ export async function GET(req: NextRequest) {
       dailyRemaining: quotaStatus.dailyRemaining,
       rpmLimit: quotaStatus.rpmLimit,
       resetsAt: quotaStatus.resetsAt,
+      adminOnly: adminOnlyEnforced,
+      isAdmin: isUserAdmin,
     });
   } catch (error: any) {
     console.error('[AI GET Balance Error]', error);
@@ -113,6 +118,21 @@ export async function POST(req: NextRequest) {
     const session = await getSession();
     if (!session) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    // 2b. Temporary admin-only access restriction for initial live testing
+    const adminOnlyEnforced = (process.env.AI_ADMIN_ONLY ?? 'true').toLowerCase() === 'true';
+    if (adminOnlyEnforced) {
+      const isUserAdmin = await isSuperAdminUser(session.userId, session.email);
+      if (!isUserAdmin) {
+        return NextResponse.json(
+          {
+            error: 'AI Caption Generator is currently restricted to administrators during initial live testing.',
+            code: 'ADMIN_ACCESS_REQUIRED',
+          },
+          { status: 403 }
+        );
+      }
     }
 
     // 3. Parse and validate payload
