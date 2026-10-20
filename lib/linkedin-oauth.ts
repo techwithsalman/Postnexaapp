@@ -3,6 +3,7 @@ import prisma from './prisma';
 import type { SessionPayload } from './auth';
 import { encryptToken } from './crypto';
 import { getWorkspaceEntitlements } from './billing';
+import { getEnv } from './env';
 
 export class LinkedInOAuthError extends Error {
   constructor(message: string, public code: string) {
@@ -12,18 +13,18 @@ export class LinkedInOAuthError extends Error {
 }
 
 export function getLinkedInClientId(): string {
-  return process.env.LINKEDIN_CLIENT_ID?.trim() || '';
+  return getEnv('LINKEDIN_CLIENT_ID') || process.env.LINKEDIN_CLIENT_ID?.trim() || '';
 }
 
 export function getLinkedInClientSecret(): string {
-  return process.env.LINKEDIN_CLIENT_SECRET?.trim() || '';
+  return getEnv('LINKEDIN_CLIENT_SECRET') || process.env.LINKEDIN_CLIENT_SECRET?.trim() || '';
 }
 
 export function getLinkedInRedirectUri(): string {
-  const envUri = process.env.LINKEDIN_REDIRECT_URI?.trim();
+  const envUri = getEnv('LINKEDIN_REDIRECT_URI') || process.env.LINKEDIN_REDIRECT_URI?.trim();
   if (envUri) return envUri;
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || (process.env.NODE_ENV === 'production' ? 'https://postnexaapp.netlify.app' : 'http://localhost:3000');
+  const appUrl = getEnv('NEXT_PUBLIC_APP_URL') || getEnv('APP_URL') || process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || (process.env.NODE_ENV === 'production' ? 'https://app.postnexa.world' : 'http://localhost:3000');
   return `${appUrl.trim()}/api/oauth/linkedin/callback`;
 }
 

@@ -4,11 +4,23 @@ import { SessionPayload } from './auth';
 import { getWorkspaceEntitlements } from './billing';
 import { encryptToken } from './crypto';
 import { getBaseUrl } from './url';
+import { getEnv } from './env';
+
+export const DEFAULT_INSTAGRAM_APP_ID = '28708830558786610';
+export const DEFAULT_INSTAGRAM_REDIRECT_URI = 'https://app.postnexa.world/api/oauth/instagram/callback';
 
 export class InstagramOAuthError extends Error {
-  constructor(message: string, public code: string, public status = 400) {
+  public code: string;
+  public status: number;
+
+  constructor(codeOrMessage: string, messageOrCode?: string, status = 400) {
+    const isCodeFirst = Boolean(codeOrMessage && codeOrMessage.toUpperCase() === codeOrMessage);
+    const code = isCodeFirst ? codeOrMessage : (messageOrCode || codeOrMessage);
+    const message = isCodeFirst ? (messageOrCode || codeOrMessage) : codeOrMessage;
     super(message);
     this.name = 'InstagramOAuthError';
+    this.code = code;
+    this.status = status;
   }
 }
 
@@ -21,11 +33,23 @@ export function hashToken(token: string): string {
 }
 
 export function getInstagramConfig(requireSecret: boolean, req?: any) {
-  const appId = process.env.INSTAGRAM_APP_ID?.trim() || process.env.META_APP_ID?.trim();
-  const appSecret = process.env.INSTAGRAM_APP_SECRET?.trim() || process.env.META_APP_SECRET?.trim();
+  // Keep Instagram and Facebook OAuth configurations strictly separate
+  const appId =
+    getEnv('INSTAGRAM_APP_ID') ||
+    process.env.INSTAGRAM_APP_ID?.trim() ||
+    DEFAULT_INSTAGRAM_APP_ID;
+
+  const appSecret =
+    getEnv('INSTAGRAM_APP_SECRET') ||
+    process.env.INSTAGRAM_APP_SECRET?.trim() ||
+    getEnv('META_APP_SECRET') ||
+    process.env.META_APP_SECRET?.trim();
   
   const appUrl = getBaseUrl(req);
-  const redirectUri = process.env.INSTAGRAM_REDIRECT_URI?.trim() || `${appUrl}/api/oauth/instagram/callback`;
+  const redirectUri =
+    getEnv('INSTAGRAM_REDIRECT_URI') ||
+    process.env.INSTAGRAM_REDIRECT_URI?.trim() ||
+    (appUrl ? `${appUrl}/api/oauth/instagram/callback` : DEFAULT_INSTAGRAM_REDIRECT_URI);
 
   if (!appId || (requireSecret && !appSecret)) {
     throw new InstagramOAuthError(

@@ -22,6 +22,8 @@
     "DISABLE_REAL_PUBLISHING": "true",
     "STAGING_MODE": "true",
     "APP_URL": "https://postnexa-stage.postnexa-online.workers.dev",
-    "NEXT_PUBLIC_APP_URL": "https://postnexa-stage.postnexa-online.workers.dev"
+    "NEXT_PUBLIC_APP_URL": "https://postnexa-stage.postnexa-online.workers.dev",
+    "INSTAGRAM_APP_ID": "28708830558786610",
+    "INSTAGRAM_REDIRECT_URI": "https://postnexa-stage.postnexa-online.workers.dev/api/oauth/instagram/callback"
   }
 }

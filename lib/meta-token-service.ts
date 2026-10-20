@@ -3,7 +3,7 @@ import { getBaseUrl } from './url';
 
 export const META_CALLBACK_PATH = '/api/oauth/meta/callback';
 export const META_LOCAL_REDIRECT_URI = `http://localhost:3000${META_CALLBACK_PATH}`;
-export const META_PRODUCTION_REDIRECT_URI = `https://postnexaapp.netlify.app${META_CALLBACK_PATH}`;
+export const META_PRODUCTION_REDIRECT_URI = `https://app.postnexa.world${META_CALLBACK_PATH}`;
 
 const DEFAULT_META_GRAPH_API_VERSION = 'v23.0';
 const META_TOKEN_EXPIRY_SKEW_MS = 5 * 60 * 1000;
@@ -42,7 +42,11 @@ export function buildMetaGraphUrl(path: string) {
 }
 
 export function getConfiguredMetaRedirectUri(req?: any) {
-  const custom = process.env.META_REDIRECT_URI?.trim() || process.env.FACEBOOK_REDIRECT_URI?.trim();
+  const custom =
+    getEnv('META_REDIRECT_URI') ||
+    getEnv('FACEBOOK_REDIRECT_URI') ||
+    process.env.META_REDIRECT_URI?.trim() ||
+    process.env.FACEBOOK_REDIRECT_URI?.trim();
   if (custom) return custom;
   const appUrl = getBaseUrl(req);
   return `${appUrl}${META_CALLBACK_PATH}`;
@@ -53,12 +57,10 @@ import { getEnv } from './env';
 export function isMetaOAuthConfigured(req?: any) {
   const appId =
     getEnv('META_APP_ID') ||
-    getEnv('FACEBOOK_APP_ID') ||
-    getEnv('INSTAGRAM_APP_ID');
+    getEnv('FACEBOOK_APP_ID');
   const appSecret =
     getEnv('META_APP_SECRET') ||
-    getEnv('FACEBOOK_APP_SECRET') ||
-    getEnv('INSTAGRAM_APP_SECRET');
+    getEnv('FACEBOOK_APP_SECRET');
 
   return Boolean(appId && appSecret && getConfiguredMetaRedirectUri(req));
 }

@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { getEnv } from './env';
 
 export function getBaseUrl(req?: NextRequest | Request | null): string {
   if (req && 'headers' in req) {
@@ -9,13 +10,18 @@ export function getBaseUrl(req?: NextRequest | Request | null): string {
     }
   }
 
-  const envUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL;
+  const envUrl =
+    getEnv('APP_URL') ||
+    getEnv('NEXT_PUBLIC_APP_URL') ||
+    process.env.APP_URL ||
+    process.env.NEXT_PUBLIC_APP_URL;
+
   if (envUrl && !envUrl.includes('app.techwithsalman.online')) {
     return envUrl.trim().replace(/\/$/, '');
   }
 
   if (process.env.NODE_ENV === 'production') {
-    return 'https://postnexaapp.netlify.app';
+    return 'https://app.postnexa.world';
   }
   return 'http://localhost:3000';
 }
