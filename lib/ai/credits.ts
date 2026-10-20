@@ -462,29 +462,23 @@ export async function finalizeAiCreditCharge(
       };
     }
 
-    // 4. Safe Handling of Expired Requests & Late Completions:
-    if (isLateCompletion && currentUsage >= limit) {
-      console.warn(
-        `[AI Credits Late Completion] Hold expired and monthly quota is now full for ${idempotencyKey}. Delivering without charging.`
-      );
-      return {
-        remaining: 0,
-        charged: false,
-      };
-    }
-
-    // 5. Strict limit check
+    // 4. Strict monthly limit check (prevents late completions or race conditions from bypassing monthly credits)
     if (currentUsage >= limit) {
+      if (isLateCompletion) {
+        console.warn(
+          `[AI Credits Late Completion] Hold expired and monthly quota of ${limit} is now full for ${idempotencyKey}. Delivery blocked to prevent quota bypass.`
+        );
+      }
       throw new PlanLimitError(
         'aiCreditsPerMonth',
         limit,
         currentUsage,
         planCode,
-        `Credit limit reached during concurrent processing.`
+        `Credit limit of ${limit} reached for this billing month. Generation cannot bypass quota.`
       );
     }
 
-    // 6. Atomically record the 1 credit charge
+    // 5. Atomically record the 1 credit charge
     await tx.activityLog.create({
       data: {
         workspaceId,

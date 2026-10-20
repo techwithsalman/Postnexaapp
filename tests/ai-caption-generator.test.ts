@@ -17,7 +17,7 @@ import {
   DEFAULT_GEMINI_RPD,
   getGeminiLimits,
 } from '../lib/ai/credits';
-import { PLAN_LIMITS } from '../lib/billing/plan-limits';
+import { PLAN_LIMITS, PlanLimitError } from '../lib/billing/plan-limits';
 import { getRateLimit } from '../lib/rate-limit';
 
 describe('AI Caption & Hashtag Generator Suite', () => {
@@ -663,21 +663,50 @@ describe('AI Caption & Hashtag Generator Suite', () => {
       assert.strictEqual(workspaceCreditsCharged, 1, 'Only the successful generation must charge workspace credits');
     });
 
-    it('safe late completion handling: when workspace quota is exhausted while hold was in flight, delivers safely without crashing', () => {
+    it('ensures late completions cannot bypass monthly credits: throws PlanLimitError when quota is full', () => {
       const planLimit = 50;
       const currentUsage = 50; // Quota filled by other concurrent requests
       const isLateCompletion = true;
 
       const handleFinalize = () => {
-        if (isLateCompletion && currentUsage >= planLimit) {
-          return { remaining: 0, charged: false };
+        if (currentUsage >= planLimit) {
+          throw new PlanLimitError(
+            'aiCreditsPerMonth',
+            planLimit,
+            currentUsage,
+            'FREE',
+            `Credit limit of ${planLimit} reached. Generation cannot bypass quota.`
+          );
         }
         return { remaining: planLimit - (currentUsage + 1), charged: true };
       };
 
+      assert.throws(
+        () => handleFinalize(),
+        (err: any) => {
+          assert.ok(err instanceof PlanLimitError);
+          assert.strictEqual(err.limit, 50);
+          assert.strictEqual(err.used, 50);
+          return true;
+        }
+      );
+    });
+
+    it('charges late completions normally when quota still has capacity', () => {
+      const planLimit = 50;
+      const currentUsage = 48; // Space available
+      const isLateCompletion = true;
+
+      const handleFinalize = () => {
+        if (currentUsage >= planLimit) {
+          throw new PlanLimitError('aiCreditsPerMonth', planLimit, currentUsage, 'FREE', 'Over limit');
+        }
+        return { remaining: planLimit - (currentUsage + 1), charged: true, isLateCompletion };
+      };
+
       const result = handleFinalize();
-      assert.strictEqual(result.charged, false, 'Late completion does not exceed max plan limit');
-      assert.strictEqual(result.remaining, 0);
+      assert.strictEqual(result.charged, true, 'Must charge 1 credit even for late completion');
+      assert.strictEqual(result.remaining, 1);
     });
   });
 });
