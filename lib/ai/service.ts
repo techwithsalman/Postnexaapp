@@ -3,6 +3,8 @@ import { GenerateCaptionsInput, GenerateCaptionsResult, AiServiceError } from '.
 import { buildCaptionPrompt } from './prompts';
 import { parseAndValidateAiResponse } from './validator';
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+
 export interface ProviderConfig {
   provider: 'gemini' | 'openai';
   apiKey: string;
@@ -22,7 +24,7 @@ export function resolveAiProvider(): ProviderConfig {
         503
       );
     }
-    const model = getEnv('GEMINI_MODEL', 'gemini-3.8-flash');
+    const model = getEnv('GEMINI_MODEL', DEFAULT_GEMINI_MODEL).replace(/^models\//, '');
     return { provider: 'gemini', apiKey, model };
   }
 
@@ -42,7 +44,7 @@ export function resolveAiProvider(): ProviderConfig {
   // Automatic selection when AI_PROVIDER is not set: prefer Gemini, then OpenAI
   const geminiKey = getEnv('GEMINI_API_KEY');
   if (geminiKey) {
-    const model = getEnv('GEMINI_MODEL', 'gemini-3.8-flash');
+    const model = getEnv('GEMINI_MODEL', DEFAULT_GEMINI_MODEL).replace(/^models\//, '');
     return { provider: 'gemini', apiKey: geminiKey, model };
   }
 
@@ -66,7 +68,8 @@ export async function callGeminiApi(
   model: string
 ): Promise<string> {
   // Use secure authentication header (x-goog-api-key) rather than URL query parameters to avoid logging secrets
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const cleanModel = model.replace(/^models\//, '');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
 
   const payload = {
     contents: [

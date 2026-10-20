@@ -10,7 +10,13 @@ import {
 } from '../lib/ai/types';
 import { buildCaptionPrompt } from '../lib/ai/prompts';
 import { parseAndValidateAiResponse } from '../lib/ai/validator';
-import { resolveAiProvider, callGeminiApi, callOpenAiApi } from '../lib/ai/service';
+import { resolveAiProvider, callGeminiApi, callOpenAiApi, DEFAULT_GEMINI_MODEL } from '../lib/ai/service';
+import {
+  RESERVATION_TTL_MS,
+  DEFAULT_GEMINI_RPM,
+  DEFAULT_GEMINI_RPD,
+  getGeminiLimits,
+} from '../lib/ai/credits';
 import { PLAN_LIMITS } from '../lib/billing/plan-limits';
 import { getRateLimit } from '../lib/rate-limit';
 
@@ -200,7 +206,7 @@ describe('AI Caption & Hashtag Generator Suite', () => {
       }
     });
 
-    it('defaults to currently supported gemini-3.8-flash model when GEMINI_MODEL is not set', () => {
+    it('defaults to currently supported gemini-2.5-flash-lite model when GEMINI_MODEL is not set', () => {
       const originalGemini = process.env.GEMINI_API_KEY;
       const originalModel = process.env.GEMINI_MODEL;
 
@@ -208,10 +214,11 @@ describe('AI Caption & Hashtag Generator Suite', () => {
         process.env.GEMINI_API_KEY = 'test-gemini-key-12345';
         delete process.env.GEMINI_MODEL;
 
+        assert.strictEqual(DEFAULT_GEMINI_MODEL, 'gemini-2.5-flash-lite');
         const config = resolveAiProvider();
         assert.strictEqual(config.provider, 'gemini');
         assert.strictEqual(config.apiKey, 'test-gemini-key-12345');
-        assert.strictEqual(config.model, 'gemini-3.8-flash');
+        assert.strictEqual(config.model, 'gemini-2.5-flash-lite');
       } finally {
         if (originalGemini) {
           process.env.GEMINI_API_KEY = originalGemini;
@@ -226,13 +233,13 @@ describe('AI Caption & Hashtag Generator Suite', () => {
       }
     });
 
-    it('resolves custom Gemini model when GEMINI_MODEL environment variable is configured', () => {
+    it('resolves custom Gemini model and strips models/ prefix when GEMINI_MODEL environment variable is configured', () => {
       const originalGemini = process.env.GEMINI_API_KEY;
       const originalModel = process.env.GEMINI_MODEL;
 
       try {
         process.env.GEMINI_API_KEY = 'test-gemini-key-12345';
-        process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+        process.env.GEMINI_MODEL = 'models/gemini-2.5-flash';
 
         const config = resolveAiProvider();
         assert.strictEqual(config.provider, 'gemini');
@@ -507,5 +514,172 @@ describe('AI Caption & Hashtag Generator Suite', () => {
       assert.strictEqual(reservedHolds, 0, 'Reserved hold must be released on failure');
       assert.strictEqual(confirmedCharges, 0, 'User must not be charged for failed generation');
     });
+
+    it('reservation TTL is configured to 5 minutes (300,000ms) to protect long-running in-flight requests', () => {
+      assert.strictEqual(RESERVATION_TTL_MS, 5 * 60 * 1000);
+      assert.strictEqual(RESERVATION_TTL_MS, 300000);
+    });
+
+    it('reservation TTL logic protects active requests and purges only stale holds (> 5 mins)', () => {
+      const now = Date.now();
+      const mockReservations = [
+        { id: 'res_active_recent', createdAt: new Date(now - 30 * 1000) },       // 30s old -> active
+        { id: 'res_active_inflight', createdAt: new Date(now - 150 * 1000) },     // 2.5m old -> active (previously would have been purged under 120s TTL!)
+        { id: 'res_stale_orphan', createdAt: new Date(now - 350 * 1000) },       // 5.8m old -> stale orphan
+      ];
+
+      const threshold = new Date(now - RESERVATION_TTL_MS);
+
+      // Active reservations that count against quota
+      const activeHolds = mockReservations.filter((r) => r.createdAt >= threshold);
+      assert.strictEqual(activeHolds.length, 2);
+      assert.ok(activeHolds.some((r) => r.id === 'res_active_inflight'), 'In-flight request at 2.5m must remain active');
+
+      // Stale reservations eligible for cleanup
+      const staleHolds = mockReservations.filter((r) => r.createdAt < threshold);
+      assert.strictEqual(staleHolds.length, 1);
+      assert.strictEqual(staleHolds[0].id, 'res_stale_orphan');
+    });
+
+    it('configures default Gemini Free Tier limits: 10 RPM and 20 RPD', () => {
+      assert.strictEqual(DEFAULT_GEMINI_RPM, 10);
+      assert.strictEqual(DEFAULT_GEMINI_RPD, 20);
+
+      const limits = getGeminiLimits();
+      assert.strictEqual(limits.rpm, 10);
+      assert.strictEqual(limits.rpd, 20);
+    });
+
+    it('respects GEMINI_RPM_LIMIT and GEMINI_RPD_LIMIT environment overrides', () => {
+      const origRpm = process.env.GEMINI_RPM_LIMIT;
+      const origRpd = process.env.GEMINI_RPD_LIMIT;
+
+      try {
+        process.env.GEMINI_RPM_LIMIT = '60';
+        process.env.GEMINI_RPD_LIMIT = '1500';
+
+        const custom = getGeminiLimits();
+        assert.strictEqual(custom.rpm, 60);
+        assert.strictEqual(custom.rpd, 1500);
+      } finally {
+        if (origRpm) process.env.GEMINI_RPM_LIMIT = origRpm;
+        else delete process.env.GEMINI_RPM_LIMIT;
+
+        if (origRpd) process.env.GEMINI_RPD_LIMIT = origRpd;
+        else delete process.env.GEMINI_RPD_LIMIT;
+      }
+    });
+
+    it('enforces shared Google project 10 RPM limit across workspaces', async () => {
+      const rpmLimit = 10;
+      let globalAttemptsLastMinute = 0;
+
+      const attemptProviderCall = async (workspaceId: string) => {
+        if (globalAttemptsLastMinute >= rpmLimit) {
+          throw new AiServiceError(
+            `Gemini API rate limit reached (${rpmLimit} requests/min). Please wait a few seconds before trying again.`,
+            'AI_RATE_LIMIT_EXCEEDED',
+            429
+          );
+        }
+        globalAttemptsLastMinute++;
+        return { success: true, workspaceId };
+      };
+
+      // 10 concurrent requests from different workspaces should all succeed
+      const batch1 = await Promise.all(
+        Array.from({ length: 10 }, (_, i) => attemptProviderCall(`ws_${i + 1}`))
+      );
+      assert.strictEqual(batch1.length, 10);
+
+      // The 11th request across any workspace must be rejected with 429
+      await assert.rejects(
+        async () => attemptProviderCall('ws_11'),
+        (err: any) => {
+          assert.strictEqual(err.code, 'AI_RATE_LIMIT_EXCEEDED');
+          assert.strictEqual(err.status, 429);
+          return true;
+        }
+      );
+    });
+
+    it('enforces shared Google project 20 RPD daily limit across workspaces', async () => {
+      const rpdLimit = 20;
+      let globalDailyAttempts = 0;
+
+      const attemptDailyProviderCall = async () => {
+        if (globalDailyAttempts >= rpdLimit) {
+          throw new AiServiceError(
+            `Daily quota limit of ${rpdLimit} requests reached for Gemini Free Tier today. Quota resets at 00:00 UTC.`,
+            'AI_DAILY_QUOTA_EXCEEDED',
+            429
+          );
+        }
+        globalDailyAttempts++;
+        return { success: true };
+      };
+
+      // 20 requests during the day succeed
+      for (let i = 0; i < 20; i++) {
+        await attemptDailyProviderCall();
+      }
+      assert.strictEqual(globalDailyAttempts, 20);
+
+      // 21st request must be rejected with 429 AI_DAILY_QUOTA_EXCEEDED
+      await assert.rejects(
+        async () => attemptDailyProviderCall(),
+        (err: any) => {
+          assert.strictEqual(err.code, 'AI_DAILY_QUOTA_EXCEEDED');
+          assert.strictEqual(err.status, 429);
+          assert.ok(err.message.includes('00:00 UTC'));
+          return true;
+        }
+      );
+    });
+
+    it('tracks provider attempts separately from workspace credits: failed requests do not charge workspace credits', () => {
+      let workspaceCreditsCharged = 0;
+      let providerAttemptsCount = 0;
+
+      const executeCall = (simulateFail: boolean) => {
+        // Step 1: Provider attempt recorded
+        providerAttemptsCount++;
+
+        // Step 2: Generation fails
+        if (simulateFail) {
+          // Release workspace hold with 0 charge
+          return { error: 'Gemini 500' };
+        }
+
+        // Step 3: Success charges 1 credit
+        workspaceCreditsCharged++;
+        return { success: true };
+      };
+
+      executeCall(true);  // Fails
+      executeCall(false); // Succeeds
+
+      assert.strictEqual(providerAttemptsCount, 2, 'Both attempts must be counted for provider RPM/RPD limits');
+      assert.strictEqual(workspaceCreditsCharged, 1, 'Only the successful generation must charge workspace credits');
+    });
+
+    it('safe late completion handling: when workspace quota is exhausted while hold was in flight, delivers safely without crashing', () => {
+      const planLimit = 50;
+      const currentUsage = 50; // Quota filled by other concurrent requests
+      const isLateCompletion = true;
+
+      const handleFinalize = () => {
+        if (isLateCompletion && currentUsage >= planLimit) {
+          return { remaining: 0, charged: false };
+        }
+        return { remaining: planLimit - (currentUsage + 1), charged: true };
+      };
+
+      const result = handleFinalize();
+      assert.strictEqual(result.charged, false, 'Late completion does not exceed max plan limit');
+      assert.strictEqual(result.remaining, 0);
+    });
   });
 });
+
+

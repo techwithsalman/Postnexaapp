@@ -21,6 +21,7 @@ import {
   releaseAiCreditReservation,
   finalizeAiCreditCharge,
   getAiCreditBalance,
+  getGeminiQuotaStatus,
 } from '@/lib/ai/credits';
 
 const VALID_PLATFORMS: AiPlatform[] = [
@@ -63,13 +64,17 @@ export async function GET(req: NextRequest) {
 
     let providerConfigured = false;
     let providerName = 'none';
+    let modelName = '';
     try {
       const config = resolveAiProvider();
       providerConfigured = true;
       providerName = config.provider;
+      modelName = config.model;
     } catch {
       providerConfigured = false;
     }
+
+    const quotaStatus = await getGeminiQuotaStatus();
 
     return NextResponse.json({
       creditsRemaining: balance.remaining,
@@ -78,6 +83,12 @@ export async function GET(req: NextRequest) {
       planCode: balance.planCode,
       providerConfigured,
       provider: providerName,
+      model: modelName,
+      dailyLimit: quotaStatus.dailyLimit,
+      dailyUsed: quotaStatus.dailyUsed,
+      dailyRemaining: quotaStatus.dailyRemaining,
+      rpmLimit: quotaStatus.rpmLimit,
+      resetsAt: quotaStatus.resetsAt,
     });
   } catch (error: any) {
     console.error('[AI GET Balance Error]', error);
@@ -168,15 +179,19 @@ export async function POST(req: NextRequest) {
         ? providedKey.trim()
         : crypto.randomUUID();
 
-    // 4. Cloudflare-compatible distributed rate limit
+    const providerConfig = resolveAiProvider();
+
+    // 4. Cloudflare-compatible in-memory rate limiter filter
     await checkDistributedAiRateLimit(session.workspaceId);
 
     // 5. Pre-check & Atomic Reservation before invoking external AI API
-    // Prevents parallel requests from exceeding quota under concurrent load
+    // Enforces provider 10 RPM & 20 RPD across all workspaces and prevents workspace quota overruns
     const reservation = await reserveAiCreditBeforeGeneration(
       session.workspaceId,
       session.userId,
-      idempotencyKey
+      idempotencyKey,
+      providerConfig.provider,
+      providerConfig.model
     );
 
     const input: GenerateCaptionsInput = {
@@ -216,6 +231,8 @@ export async function POST(req: NextRequest) {
       }
     );
 
+    const quotaStatus = await getGeminiQuotaStatus();
+
     return NextResponse.json({
       success: true,
       variations: aiResult.variations,
@@ -223,6 +240,8 @@ export async function POST(req: NextRequest) {
       model: aiResult.model,
       creditsRemaining: chargeResult.remaining,
       creditsCharged: chargeResult.charged ? 1 : 0,
+      dailyRemaining: quotaStatus.dailyRemaining,
+      dailyLimit: quotaStatus.dailyLimit,
       idempotencyKey,
     });
   } catch (error: any) {

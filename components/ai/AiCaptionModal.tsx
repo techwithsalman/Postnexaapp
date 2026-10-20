@@ -95,6 +95,7 @@ export function AiCaptionModal({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [creditsRemaining, setCreditsRemaining] = useState<number | null>(null);
+  const [dailyQuota, setDailyQuota] = useState<{ limit: number; remaining: number; used: number } | null>(null);
   const [providerInfo, setProviderInfo] = useState<{ configured: boolean; provider: string } | null>(null);
 
   // Results state
@@ -137,6 +138,13 @@ export function AiCaptionModal({
           configured: data.providerConfigured,
           provider: data.provider,
         });
+        if (typeof data.dailyRemaining === 'number') {
+          setDailyQuota({
+            limit: data.dailyLimit || 20,
+            remaining: data.dailyRemaining,
+            used: data.dailyUsed || 0,
+          });
+        }
       }
     } catch (err) {
       console.warn('[AI Modal] Failed to fetch credits balance:', err);
@@ -187,6 +195,13 @@ export function AiCaptionModal({
         setVariations(data.variations);
         if (typeof data.creditsRemaining === 'number') {
           setCreditsRemaining(data.creditsRemaining);
+        }
+        if (typeof data.dailyRemaining === 'number') {
+          setDailyQuota({
+            limit: data.dailyLimit || 20,
+            remaining: data.dailyRemaining,
+            used: (data.dailyLimit || 20) - data.dailyRemaining,
+          });
         }
       } else {
         setErrorMessage('Received unexpected format from AI service.');
@@ -279,7 +294,26 @@ export function AiCaptionModal({
               <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 bg-slate-100 rounded-full text-xs font-semibold text-slate-700 border border-slate-200">
                 <Sparkles className="w-3.5 h-3.5 text-[#F16A21]" />
                 <span>
-                  <strong className="text-slate-900">{creditsRemaining}</strong> AI credits left
+                  <strong className="text-slate-900">{creditsRemaining}</strong> credits
+                </span>
+              </div>
+            )}
+            {dailyQuota && typeof dailyQuota.remaining === 'number' && (
+              <div
+                className={`hidden md:flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${
+                  dailyQuota.remaining <= 3
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                }`}
+                title={`Google AI Studio Free Tier: ${dailyQuota.limit} requests/day (resets at 00:00 UTC)`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    dailyQuota.remaining <= 3 ? 'bg-amber-500' : 'bg-emerald-500'
+                  } animate-pulse`}
+                />
+                <span>
+                  Daily Quota: <strong className="font-bold">{dailyQuota.remaining}/{dailyQuota.limit}</strong> left
                 </span>
               </div>
             )}
@@ -295,6 +329,21 @@ export function AiCaptionModal({
 
         {/* MODAL BODY */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {/* Daily Quota Exhaustion Alert */}
+          {dailyQuota && dailyQuota.remaining === 0 && (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <strong className="font-bold text-amber-950 block mb-0.5">
+                  Daily Gemini Free Tier Quota Reached (20/20)
+                </strong>
+                <span>
+                  The Google AI Studio Free Tier limit of 20 requests/day has been reached. Quota automatically resets at 00:00 UTC.
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Provider Warning / Alert */}
           {providerInfo && !providerInfo.configured && (
             <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-3">
@@ -466,13 +515,18 @@ export function AiCaptionModal({
               <button
                 type="button"
                 onClick={handleGenerate}
-                disabled={isLoading || !topic.trim()}
+                disabled={isLoading || !topic.trim() || dailyQuota?.remaining === 0}
                 className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-[#F16A21] hover:bg-[#e05d16] disabled:opacity-50 text-white font-bold text-sm shadow-md shadow-orange-500/20 hover:shadow-lg transition-all"
               >
                 {isLoading ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
                     <span>Writing 3 Variations...</span>
+                  </>
+                ) : dailyQuota && dailyQuota.remaining === 0 ? (
+                  <>
+                    <AlertCircle className="w-4 h-4" />
+                    <span>Daily Quota Reached (0/{dailyQuota.limit})</span>
                   </>
                 ) : (
                   <>
@@ -481,6 +535,19 @@ export function AiCaptionModal({
                   </>
                 )}
               </button>
+
+              {dailyQuota && typeof dailyQuota.remaining === 'number' && (
+                <div className="flex items-center justify-between px-1 text-[11px] text-slate-500 font-medium">
+                  <span>Google Free Tier Daily:</span>
+                  <span
+                    className={`font-semibold ${
+                      dailyQuota.remaining === 0 ? 'text-rose-600 font-bold' : 'text-slate-700'
+                    }`}
+                  >
+                    {dailyQuota.remaining} / {dailyQuota.limit} requests left today (00:00 UTC)
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Right Column: Output Variations */}

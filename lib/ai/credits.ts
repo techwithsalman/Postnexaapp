@@ -46,6 +46,26 @@ function getStartOfMonth(date = new Date()): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1, 0, 0, 0, 0));
 }
 
+export const DEFAULT_GEMINI_RPM = 10;
+export const DEFAULT_GEMINI_RPD = 20;
+
+export function getGeminiLimits(): { rpm: number; rpd: number } {
+  const envRpm = parseInt(process.env.GEMINI_RPM_LIMIT || `${DEFAULT_GEMINI_RPM}`, 10);
+  const envRpd = parseInt(process.env.GEMINI_RPD_LIMIT || `${DEFAULT_GEMINI_RPD}`, 10);
+  return {
+    rpm: Number.isFinite(envRpm) && envRpm > 0 ? envRpm : DEFAULT_GEMINI_RPM,
+    rpd: Number.isFinite(envRpd) && envRpd > 0 ? envRpd : DEFAULT_GEMINI_RPD,
+  };
+}
+
+export function getStartOfUtcDay(date = new Date()): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 0, 0, 0, 0));
+}
+
+export function getNextUtcDay(date = new Date()): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1, 0, 0, 0, 0));
+}
+
 /**
  * Acquires row-level exclusive lock on the workspace record in PostgreSQL
  * to strictly serialize concurrent quota-checking and reservation transactions.
@@ -62,6 +82,32 @@ async function lockWorkspaceRow(tx: any, workspaceId: string): Promise<void> {
   }
 }
 
+/**
+ * Dual atomic lock:
+ * 1. Transactional advisory lock (424242) in PostgreSQL serializes provider-wide quota
+ *    checks across ALL workspaces and Cloudflare Worker instances.
+ * 2. Row-level exclusive lock on Workspace serializes workspace credit accounting.
+ */
+async function lockProviderAndWorkspace(tx: any, workspaceId: string): Promise<void> {
+  try {
+    const envUrl = getDatabaseUrl();
+    const isPostgres = envUrl.startsWith('postgres://') || envUrl.startsWith('postgresql://');
+    if (isPostgres) {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(424242)`;
+      await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+    }
+  } catch (err: any) {
+    console.warn('[AI Provider Lock Warning]', err?.message);
+  }
+}
+
+/**
+ * Reservation TTL: 5 minutes (300,000 ms).
+ * Prevents in-flight requests from losing their reservation before completion,
+ * while safely purging orphaned reservations after Worker timeouts or failures.
+ */
+export const RESERVATION_TTL_MS = 5 * 60 * 1000;
+
 export async function getAiCreditBalance(workspaceId: string): Promise<{
   limit: number;
   used: number;
@@ -74,7 +120,7 @@ export async function getAiCreditBalance(workspaceId: string): Promise<{
   const limit = limits.aiCreditsPerMonth || 50;
 
   const startOfMonth = getStartOfMonth();
-  const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000);
+  const activeReservationThreshold = new Date(Date.now() - RESERVATION_TTL_MS);
 
   const [confirmedCharges, activeReservations] = await Promise.all([
     prisma.activityLog.count({
@@ -88,7 +134,7 @@ export async function getAiCreditBalance(workspaceId: string): Promise<{
       where: {
         workspaceId,
         action: 'AI_CREDIT_RESERVATION',
-        createdAt: { gte: twoMinutesAgo },
+        createdAt: { gte: activeReservationThreshold },
       },
     }),
   ]);
@@ -127,34 +173,105 @@ export async function assertAiCreditsAvailable(workspaceId: string): Promise<{
   };
 }
 
+export async function getGeminiQuotaStatus(): Promise<{
+  dailyLimit: number;
+  dailyUsed: number;
+  dailyRemaining: number;
+  rpmLimit: number;
+  resetsAt: string;
+}> {
+  const { rpm, rpd } = getGeminiLimits();
+  const startOfDay = getStartOfUtcDay();
+
+  const dailyUsed = await prisma.activityLog.count({
+    where: {
+      action: 'AI_PROVIDER_ATTEMPT',
+      createdAt: { gte: startOfDay },
+      details: { contains: 'gemini' },
+    },
+  });
+
+  return {
+    dailyLimit: rpd,
+    dailyUsed,
+    dailyRemaining: Math.max(0, rpd - dailyUsed),
+    rpmLimit: rpm,
+    resetsAt: getNextUtcDay().toISOString(),
+  };
+}
+
 /**
  * Concurrency-Safe Atomic Reservation executed BEFORE invoking external AI API.
- * 1. Serializes under workspace row lock.
- * 2. Purges stale reservations older than 2 minutes.
- * 3. Enforces that concurrent requests cannot exceed workspace quotas.
+ * 1. Serializes under dual lock: provider-wide transactional advisory lock (424242) + workspace row lock.
+ * 2. Enforces shared Google project limits: 10 RPM (sliding 60s) and 20 RPD (UTC day).
+ * 3. Purges stale reservations older than 5 minutes.
  * 4. Checks idempotency to prevent duplicate processing.
+ * 5. Enforces workspace monthly quotas.
+ * 6. Tracks provider API attempts separately from workspace credit charges.
  */
 export async function reserveAiCreditBeforeGeneration(
   workspaceId: string,
   userId: string,
-  idempotencyKey: string
+  idempotencyKey: string,
+  provider: 'gemini' | 'openai' = 'gemini',
+  model: string = 'gemini-2.5-flash-lite'
 ): Promise<{ isAlreadyCharged: boolean; reservationId: string | null }> {
   return prisma.$transaction(async (tx) => {
-    // 1. Lock workspace row to serialize parallel requests for this workspace
-    await lockWorkspaceRow(tx, workspaceId);
+    // 1. Dual Lock: Provider-wide transactional advisory lock + Workspace row lock
+    await lockProviderAndWorkspace(tx, workspaceId);
 
-    const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000);
+    // 2. Atomic Provider-Wide Quota Check (across all workspaces & worker instances)
+    if (provider === 'gemini') {
+      const { rpm, rpd } = getGeminiLimits();
+      const now = Date.now();
+      const oneMinuteAgo = new Date(now - 60 * 1000);
+      const startOfUtcDay = getStartOfUtcDay(new Date(now));
 
-    // 2. Clear stale expired reservations (> 2 mins old)
+      const recentAttempts = await tx.activityLog.count({
+        where: {
+          action: 'AI_PROVIDER_ATTEMPT',
+          createdAt: { gte: oneMinuteAgo },
+          details: { contains: 'gemini' },
+        },
+      });
+
+      if (recentAttempts >= rpm) {
+        throw new AiServiceError(
+          `Gemini API rate limit reached (${rpm} requests/min). Please wait a few seconds before trying again.`,
+          'AI_RATE_LIMIT_EXCEEDED',
+          429
+        );
+      }
+
+      const dailyAttempts = await tx.activityLog.count({
+        where: {
+          action: 'AI_PROVIDER_ATTEMPT',
+          createdAt: { gte: startOfUtcDay },
+          details: { contains: 'gemini' },
+        },
+      });
+
+      if (dailyAttempts >= rpd) {
+        throw new AiServiceError(
+          `Daily quota limit of ${rpd} requests reached for Gemini Free Tier today. Quota resets at 00:00 UTC.`,
+          'AI_DAILY_QUOTA_EXCEEDED',
+          429
+        );
+      }
+    }
+
+    const activeReservationThreshold = new Date(Date.now() - RESERVATION_TTL_MS);
+
+    // 3. Clear stale expired reservations (> 5 mins old)
     await tx.activityLog.deleteMany({
       where: {
         workspaceId,
         action: 'AI_CREDIT_RESERVATION',
-        createdAt: { lt: twoMinutesAgo },
+        createdAt: { lt: activeReservationThreshold },
       },
     });
 
-    // 3. Idempotency Check: Was this exact key already finalized/charged?
+    // 4. Idempotency Check: Was this exact key already finalized/charged?
     const alreadyCharged = await tx.activityLog.findFirst({
       where: {
         workspaceId,
@@ -167,13 +284,13 @@ export async function reserveAiCreditBeforeGeneration(
       return { isAlreadyCharged: true, reservationId: null };
     }
 
-    // 4. Duplicate In-Progress Check: Is this exact key currently generating?
+    // 5. Duplicate In-Progress Check: Is this exact key currently generating?
     const inProgress = await tx.activityLog.findFirst({
       where: {
         workspaceId,
         action: 'AI_CREDIT_RESERVATION',
         details: { contains: idempotencyKey },
-        createdAt: { gte: twoMinutesAgo },
+        createdAt: { gte: activeReservationThreshold },
       },
     });
 
@@ -185,7 +302,7 @@ export async function reserveAiCreditBeforeGeneration(
       );
     }
 
-    // 5. Atomic Quota Check: Confirmed charges + active in-flight holds
+    // 6. Atomic Quota Check: Confirmed charges + active in-flight holds for workspace
     const startOfMonth = getStartOfMonth();
     const confirmedCount = await tx.activityLog.count({
       where: {
@@ -199,7 +316,7 @@ export async function reserveAiCreditBeforeGeneration(
       where: {
         workspaceId,
         action: 'AI_CREDIT_RESERVATION',
-        createdAt: { gte: twoMinutesAgo },
+        createdAt: { gte: activeReservationThreshold },
       },
     });
 
@@ -220,7 +337,25 @@ export async function reserveAiCreditBeforeGeneration(
       );
     }
 
-    // 6. Record temporary reservation hold
+    // 7. Track Provider API Attempt SEPARATELY from Workspace Credit Charge
+    // This records the attempt against Google AI Studio Free Tier limits (10 RPM, 20 RPD)
+    // even if the provider eventually fails or errors out.
+    await tx.activityLog.create({
+      data: {
+        workspaceId,
+        userId,
+        action: 'AI_PROVIDER_ATTEMPT',
+        details: `AI Provider Attempt [${provider}:${model}] [Key: ${idempotencyKey}]`,
+        metadata: JSON.stringify({
+          provider,
+          model,
+          idempotencyKey,
+          attemptedAt: new Date().toISOString(),
+        }),
+      },
+    });
+
+    // 8. Record temporary workspace reservation hold
     const reservation = await tx.activityLog.create({
       data: {
         workspaceId,
@@ -264,6 +399,7 @@ export async function releaseAiCreditReservation(
 /**
  * Concurrency-safe final credit deduction executed STRICTLY AFTER successful generation.
  * Converts reservation into permanent charge inside transaction.
+ * Safely handles expired requests and late completions without quota corruption.
  */
 export async function finalizeAiCreditCharge(
   workspaceId: string,
@@ -283,13 +419,15 @@ export async function finalizeAiCreditCharge(
     await lockWorkspaceRow(tx, workspaceId);
 
     // 2. Remove in-flight reservation
-    await tx.activityLog.deleteMany({
+    const deletedReservation = await tx.activityLog.deleteMany({
       where: {
         workspaceId,
         action: 'AI_CREDIT_RESERVATION',
         details: { contains: idempotencyKey },
       },
     });
+
+    const isLateCompletion = deletedReservation.count === 0;
 
     // 3. Idempotency Check: Was this exact key already charged?
     const existing = await tx.activityLog.findFirst({
@@ -324,7 +462,18 @@ export async function finalizeAiCreditCharge(
       };
     }
 
-    // 4. Strict limit check
+    // 4. Safe Handling of Expired Requests & Late Completions:
+    if (isLateCompletion && currentUsage >= limit) {
+      console.warn(
+        `[AI Credits Late Completion] Hold expired and monthly quota is now full for ${idempotencyKey}. Delivering without charging.`
+      );
+      return {
+        remaining: 0,
+        charged: false,
+      };
+    }
+
+    // 5. Strict limit check
     if (currentUsage >= limit) {
       throw new PlanLimitError(
         'aiCreditsPerMonth',
@@ -335,7 +484,7 @@ export async function finalizeAiCreditCharge(
       );
     }
 
-    // 5. Atomically record the 1 credit charge
+    // 6. Atomically record the 1 credit charge
     await tx.activityLog.create({
       data: {
         workspaceId,
@@ -351,6 +500,7 @@ export async function finalizeAiCreditCharge(
           provider: details.provider,
           model: details.model,
           variationsCount: details.variationsCount,
+          isLateCompletion,
           timestamp: new Date().toISOString(),
         }),
       },
