@@ -8,6 +8,7 @@ export const PLAN_LIMITS = {
     bulkUploadVideos: 20,
     postsPerMonth: 100,
     teamMembers: 1,
+    aiCreditsPerMonth: 50,
     features: {
       anyCommentAutoDm: false,
     },
@@ -18,6 +19,7 @@ export const PLAN_LIMITS = {
     bulkUploadVideos: 100,
     postsPerMonth: 500,
     teamMembers: 2,
+    aiCreditsPerMonth: 300,
     features: {
       anyCommentAutoDm: true,
     },
@@ -28,6 +30,7 @@ export const PLAN_LIMITS = {
     bulkUploadVideos: 500,
     postsPerMonth: 1500,
     teamMembers: 5,
+    aiCreditsPerMonth: 1500,
     features: {
       anyCommentAutoDm: true,
     },
@@ -38,6 +41,7 @@ export const PLAN_LIMITS = {
     bulkUploadVideos: 2000,
     postsPerMonth: 5000,
     teamMembers: 20,
+    aiCreditsPerMonth: 5000,
     features: {
       anyCommentAutoDm: true,
     },

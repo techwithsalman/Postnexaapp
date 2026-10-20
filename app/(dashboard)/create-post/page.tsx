@@ -31,7 +31,9 @@ import {
   AlertCircle,
   Eye,
   CheckCircle2,
+  Sparkles,
 } from 'lucide-react';
+import { AiCaptionModal, AiInsertPayload } from '@/components/ai/AiCaptionModal';
 
 interface SocialAccount {
   id: string;
@@ -280,6 +282,9 @@ export default function CreatePostPage() {
   const [showPublishConfirmModal, setShowPublishConfirmModal] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [scheduleStep, setScheduleStep] = useState<'FORM' | 'CONFIRM'>('FORM');
+  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
+  const [aiModalPlatform, setAiModalPlatform] = useState<string>('INSTAGRAM');
+  const [aiModalTarget, setAiModalTarget] = useState<'master' | string>('master');
 
   // Scheduling inputs
   const [scheduledDate, setScheduledDate] = useState(() => getTodayDateKey(WORKSPACE_TIMEZONE));
@@ -778,6 +783,42 @@ export default function CreatePostPage() {
       return next;
     });
     setShowSyncWarningModal(false);
+  };
+
+  const handleAiInsert = (payload: AiInsertPayload, mode: 'replace' | 'append') => {
+    if (aiModalTarget === 'master') {
+      const newText =
+        mode === 'append' && masterCaption.trim().length > 0
+          ? `${masterCaption}\n\n${payload.combinedText}`
+          : payload.combinedText;
+      handleMasterCaptionChange(newText);
+    } else {
+      const targetPlat = aiModalTarget;
+      const existingCap = platformSettings[targetPlat]?.caption || '';
+      const existingTags = platformSettings[targetPlat]?.hashtags || '';
+
+      const newCap =
+        mode === 'append' && existingCap.trim().length > 0
+          ? `${existingCap}\n\n${payload.caption}`
+          : payload.caption;
+
+      const newTags =
+        mode === 'append' && existingTags.trim().length > 0
+          ? `${existingTags} ${payload.hashtagsString}`.trim()
+          : payload.hashtagsString;
+
+      updatePlatformSetting(targetPlat, 'caption', newCap);
+      if (newTags) {
+        updatePlatformSetting(targetPlat, 'hashtags', newTags);
+      }
+
+      if (targetPlat === 'YOUTUBE' && payload.headline) {
+        const existingTitle = platformSettings.YOUTUBE?.youtubeTitle || '';
+        if (mode === 'replace' || !existingTitle.trim()) {
+          updatePlatformSetting('YOUTUBE', 'youtubeTitle', payload.headline.slice(0, 100));
+        }
+      }
+    }
   };
 
   const updatePlatformSetting = (
@@ -1642,8 +1683,27 @@ export default function CreatePostPage() {
                 <p className="text-sm text-slate-500 mt-2 ml-10">Write a caption that will be used for all selected platforms.</p>
               </div>
 
-              <div className="text-sm font-semibold text-slate-400 ml-10 md:ml-0">
-                {masterCaption.length} characters
+              <div className="flex items-center gap-3 ml-10 md:ml-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiModalTarget('master');
+                    const primaryPlat =
+                      selectedAccountIds.length > 0
+                        ? accounts.find((a) => selectedAccountIds.includes(a.id))?.platform || 'INSTAGRAM'
+                        : 'INSTAGRAM';
+                    setAiModalPlatform(primaryPlat);
+                    setIsAiModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 text-[#F16A21] border border-orange-200/90 text-xs font-bold shadow-2xs hover:shadow-xs transition-all cursor-pointer"
+                  title="Generate captions and hashtags with AI"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#F16A21]" />
+                  <span>Generate with AI</span>
+                </button>
+                <div className="text-sm font-semibold text-slate-400">
+                  {masterCaption.length} characters
+                </div>
               </div>
             </div>
 
@@ -1731,9 +1791,26 @@ export default function CreatePostPage() {
                       <PlatformIcon platform="INSTAGRAM" size={22} className="w-5.5 h-5.5 rounded-lg" />
                       <span className="text-base font-bold text-slate-900">Instagram Settings</span>
                     </div>
-                    <span className="text-xs font-semibold text-slate-500">
-                      {platformSettings.INSTAGRAM?.caption?.length || 0} / 2,200 chars
-                    </span>
+                    <div className="flex items-center gap-2.5">
+                      {!syncCaptions && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiModalTarget('INSTAGRAM');
+                            setAiModalPlatform('INSTAGRAM');
+                            setIsAiModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#F16A21] border border-orange-200/90 text-xs font-bold transition-all cursor-pointer"
+                          title="Generate custom caption for Instagram with AI"
+                        >
+                          <Sparkles className="w-3 h-3 text-[#F16A21]" />
+                          <span>AI Caption</span>
+                        </button>
+                      )}
+                      <span className="text-xs font-semibold text-slate-500">
+                        {platformSettings.INSTAGRAM?.caption?.length || 0} / 2,200 chars
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -1811,9 +1888,26 @@ export default function CreatePostPage() {
                       <PlatformIcon platform="FACEBOOK" size={22} className="w-5.5 h-5.5 rounded-lg" />
                       <span className="text-base font-bold text-slate-900">Facebook Settings</span>
                     </div>
-                    <span className="text-xs font-semibold text-slate-500">
-                      {platformSettings.FACEBOOK?.caption?.length || 0} chars
-                    </span>
+                    <div className="flex items-center gap-2.5">
+                      {!syncCaptions && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiModalTarget('FACEBOOK');
+                            setAiModalPlatform('FACEBOOK');
+                            setIsAiModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#F16A21] border border-orange-200/90 text-xs font-bold transition-all cursor-pointer"
+                          title="Generate custom caption for Facebook with AI"
+                        >
+                          <Sparkles className="w-3 h-3 text-[#F16A21]" />
+                          <span>AI Caption</span>
+                        </button>
+                      )}
+                      <span className="text-xs font-semibold text-slate-500">
+                        {platformSettings.FACEBOOK?.caption?.length || 0} chars
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -1870,9 +1964,26 @@ export default function CreatePostPage() {
                       <PlatformIcon platform="TIKTOK" size={22} className="w-5.5 h-5.5 rounded-lg" />
                       <span className="text-base font-bold text-slate-900">TikTok Settings</span>
                     </div>
-                    <span className="text-xs font-semibold text-slate-500">
-                      {platformSettings.TIKTOK?.caption?.length || 0} / 4,000 chars
-                    </span>
+                    <div className="flex items-center gap-2.5">
+                      {!syncCaptions && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiModalTarget('TIKTOK');
+                            setAiModalPlatform('TIKTOK');
+                            setIsAiModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#F16A21] border border-orange-200/90 text-xs font-bold transition-all cursor-pointer"
+                          title="Generate custom caption for TikTok with AI"
+                        >
+                          <Sparkles className="w-3 h-3 text-[#F16A21]" />
+                          <span>AI Caption</span>
+                        </button>
+                      )}
+                      <span className="text-xs font-semibold text-slate-500">
+                        {platformSettings.TIKTOK?.caption?.length || 0} / 4,000 chars
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -1993,9 +2104,24 @@ export default function CreatePostPage() {
                       <PlatformIcon platform="YOUTUBE" size={22} className="w-5.5 h-5.5 rounded-lg" />
                       <span className="text-base font-bold text-slate-900">YouTube Settings</span>
                     </div>
-                    <span className="text-xs text-amber-800 font-bold bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
-                      Independent Video Title
-                    </span>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiModalTarget('YOUTUBE');
+                          setAiModalPlatform('YOUTUBE');
+                          setIsAiModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#F16A21] border border-orange-200/90 text-xs font-bold transition-all cursor-pointer"
+                        title="Generate video title and description with AI"
+                      >
+                        <Sparkles className="w-3 h-3 text-[#F16A21]" />
+                        <span>AI Generator</span>
+                      </button>
+                      <span className="text-xs text-amber-800 font-bold bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
+                        Independent Video Title
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -2064,9 +2190,26 @@ export default function CreatePostPage() {
                       <PlatformIcon platform="LINKEDIN" size={22} className="w-5.5 h-5.5 rounded-lg" />
                       <span className="text-base font-bold text-slate-900">LinkedIn Settings</span>
                     </div>
-                    <span className="text-xs font-semibold text-slate-500">
-                      {platformSettings.LINKEDIN?.caption?.length || 0} / 3,000 chars
-                    </span>
+                    <div className="flex items-center gap-2.5">
+                      {!syncCaptions && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiModalTarget('LINKEDIN');
+                            setAiModalPlatform('LINKEDIN');
+                            setIsAiModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#F16A21] border border-orange-200/90 text-xs font-bold transition-all cursor-pointer"
+                          title="Generate custom post text for LinkedIn with AI"
+                        >
+                          <Sparkles className="w-3 h-3 text-[#F16A21]" />
+                          <span>AI Post</span>
+                        </button>
+                      )}
+                      <span className="text-xs font-semibold text-slate-500">
+                        {platformSettings.LINKEDIN?.caption?.length || 0} / 3,000 chars
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -2122,15 +2265,32 @@ export default function CreatePostPage() {
                       <PlatformIcon platform="X" size={22} className="w-5.5 h-5.5 rounded-lg" />
                       <span className="text-base font-bold text-slate-900">X / Twitter Settings</span>
                     </div>
-                    <span
-                      className={`text-xs font-black ${
-                        (platformSettings.X?.caption?.length || 0) > 280
-                          ? 'text-red-500'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      {platformSettings.X?.caption?.length || 0} / 280 chars
-                    </span>
+                    <div className="flex items-center gap-2.5">
+                      {!syncCaptions && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiModalTarget('X');
+                            setAiModalPlatform('X');
+                            setIsAiModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#F16A21] border border-orange-200/90 text-xs font-bold transition-all cursor-pointer"
+                          title="Generate custom tweet text for X with AI (under 280 chars)"
+                        >
+                          <Sparkles className="w-3 h-3 text-[#F16A21]" />
+                          <span>AI Tweet</span>
+                        </button>
+                      )}
+                      <span
+                        className={`text-xs font-black ${
+                          (platformSettings.X?.caption?.length || 0) > 280
+                            ? 'text-red-500'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {platformSettings.X?.caption?.length || 0} / 280 chars
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -2168,9 +2328,26 @@ export default function CreatePostPage() {
                       <PlatformIcon platform="PINTEREST" size={22} className="w-5.5 h-5.5 rounded-lg" />
                       <span className="text-base font-bold text-slate-900">Pinterest Settings</span>
                     </div>
-                    <span className="text-xs font-semibold text-slate-500">
-                      {platformSettings.PINTEREST?.caption?.length || 0} / 500 chars
-                    </span>
+                    <div className="flex items-center gap-2.5">
+                      {!syncCaptions && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiModalTarget('PINTEREST');
+                            setAiModalPlatform('PINTEREST');
+                            setIsAiModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#F16A21] border border-orange-200/90 text-xs font-bold transition-all cursor-pointer"
+                          title="Generate custom description for Pinterest with AI"
+                        >
+                          <Sparkles className="w-3 h-3 text-[#F16A21]" />
+                          <span>AI Description</span>
+                        </button>
+                      )}
+                      <span className="text-xs font-semibold text-slate-500">
+                        {platformSettings.PINTEREST?.caption?.length || 0} / 500 chars
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -2699,6 +2876,19 @@ export default function CreatePostPage() {
           </div>
         </div>
       )}
+      {/* AI CAPTION & HASHTAG STUDIO MODAL */}
+      <AiCaptionModal
+        isOpen={isAiModalOpen}
+        onClose={() => setIsAiModalOpen(false)}
+        initialPlatform={aiModalPlatform}
+        initialTopic={masterCaption ? masterCaption.slice(0, 100) : ''}
+        existingText={
+          aiModalTarget === 'master'
+            ? masterCaption
+            : platformSettings[aiModalTarget]?.caption || ''
+        }
+        onInsert={handleAiInsert}
+      />
     </div>
     </AppLayout>
   );

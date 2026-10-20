@@ -1,0 +1,181 @@
+import { getEnv } from '@/lib/env';
+import { GenerateCaptionsInput, GenerateCaptionsResult, AiServiceError } from './types';
+import { buildCaptionPrompt } from './prompts';
+import { parseAndValidateAiResponse } from './validator';
+
+export interface ProviderConfig {
+  provider: 'gemini' | 'openai';
+  apiKey: string;
+  model: string;
+}
+
+export function resolveAiProvider(): ProviderConfig {
+  const explicitProvider = getEnv('AI_PROVIDER', '').toLowerCase();
+
+  // If explicit provider is requested, honor it strictly (no automatic surprise fallback to other provider)
+  if (explicitProvider === 'gemini') {
+    const apiKey = getEnv('GEMINI_API_KEY');
+    if (!apiKey) {
+      throw new AiServiceError(
+        'Gemini API is selected but GEMINI_API_KEY is not configured in environment variables.',
+        'AI_NOT_CONFIGURED',
+        503
+      );
+    }
+    const model = getEnv('GEMINI_MODEL', 'gemini-2.0-flash');
+    return { provider: 'gemini', apiKey, model };
+  }
+
+  if (explicitProvider === 'openai') {
+    const apiKey = getEnv('OPENAI_API_KEY');
+    if (!apiKey) {
+      throw new AiServiceError(
+        'OpenAI is selected but OPENAI_API_KEY is not configured in environment variables.',
+        'AI_NOT_CONFIGURED',
+        503
+      );
+    }
+    const model = getEnv('OPENAI_MODEL', 'gpt-4o-mini');
+    return { provider: 'openai', apiKey, model };
+  }
+
+  // Automatic selection when AI_PROVIDER is not set: prefer Gemini, then OpenAI
+  const geminiKey = getEnv('GEMINI_API_KEY');
+  if (geminiKey) {
+    const model = getEnv('GEMINI_MODEL', 'gemini-2.0-flash');
+    return { provider: 'gemini', apiKey: geminiKey, model };
+  }
+
+  const openaiKey = getEnv('OPENAI_API_KEY');
+  if (openaiKey) {
+    const model = getEnv('OPENAI_MODEL', 'gpt-4o-mini');
+    return { provider: 'openai', apiKey: openaiKey, model };
+  }
+
+  throw new AiServiceError(
+    'AI Caption Generator is unconfigured. Please configure GEMINI_API_KEY or OPENAI_API_KEY in your environment.',
+    'AI_NOT_CONFIGURED',
+    503
+  );
+}
+
+export async function callGeminiApi(
+  systemPrompt: string,
+  userPrompt: string,
+  apiKey: string,
+  model: string
+): Promise<string> {
+  // Use secure authentication header (x-goog-api-key) rather than URL query parameters to avoid logging secrets
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  const payload = {
+    contents: [
+      {
+        parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.7,
+      topP: 0.95,
+      maxOutputTokens: 2048,
+      responseMimeType: 'application/json',
+    },
+  };
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const data = await res.json().catch(() => ({}));
+
+  if (!res.ok) {
+    const errMsg = data?.error?.message || `Gemini API returned HTTP ${res.status}`;
+    console.error('[Gemini API Error]', res.status, errMsg);
+    throw new AiServiceError(
+      `Gemini generation failed: ${errMsg}`,
+      data?.error?.status || 'GEMINI_ERROR',
+      res.status >= 500 ? 502 : res.status
+    );
+  }
+
+  const candidateText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!candidateText) {
+    throw new AiServiceError('Gemini returned an empty response candidate.', 'GEMINI_EMPTY_RESPONSE', 502);
+  }
+
+  return candidateText;
+}
+
+export async function callOpenAiApi(
+  systemPrompt: string,
+  userPrompt: string,
+  apiKey: string,
+  model: string
+): Promise<string> {
+  const url = 'https://api.openai.com/v1/chat/completions';
+
+  const payload = {
+    model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    response_format: { type: 'json_object' },
+    temperature: 0.7,
+  };
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const data = await res.json().catch(() => ({}));
+
+  if (!res.ok) {
+    const errMsg = data?.error?.message || `OpenAI API returned HTTP ${res.status}`;
+    console.error('[OpenAI API Error]', res.status, errMsg);
+    throw new AiServiceError(
+      `OpenAI generation failed: ${errMsg}`,
+      data?.error?.code || 'OPENAI_ERROR',
+      res.status >= 500 ? 502 : res.status
+    );
+  }
+
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new AiServiceError('OpenAI returned an empty response choice.', 'OPENAI_EMPTY_RESPONSE', 502);
+  }
+
+  return content;
+}
+
+export async function executeAiCaptionGeneration(
+  input: GenerateCaptionsInput
+): Promise<{ variations: any[]; provider: 'gemini' | 'openai'; model: string }> {
+  const config = resolveAiProvider();
+  const { systemPrompt, userPrompt } = buildCaptionPrompt(input);
+
+  let rawOutput = '';
+  if (config.provider === 'gemini') {
+    rawOutput = await callGeminiApi(systemPrompt, userPrompt, config.apiKey, config.model);
+  } else if (config.provider === 'openai') {
+    rawOutput = await callOpenAiApi(systemPrompt, userPrompt, config.apiKey, config.model);
+  }
+
+  const variations = parseAndValidateAiResponse(rawOutput, input.platform);
+
+  return {
+    variations,
+    provider: config.provider,
+    model: config.model,
+  };
+}
