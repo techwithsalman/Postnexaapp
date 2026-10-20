@@ -43,6 +43,7 @@ export interface PublishPayload {
   platformAccountId: string;
   isMock?: boolean;
   existingExternalPostId?: string;
+  allowRealPublishing?: boolean;
   onPostInitialized?: (publishId: string) => Promise<void>;
 }
 

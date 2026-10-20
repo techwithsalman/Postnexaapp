@@ -15,13 +15,15 @@ import {
   buildPublicMediaUrl,
   sanitizeMetaErrorMessage,
 } from '../../lib/meta-token-service';
+import { getEnv } from '../../lib/env';
 
 function getApiHostUrl(path: string, token?: string) {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  if (token && token.startsWith('IG')) {
-    return `https://graph.instagram.com/v23.0${normalizedPath}`;
+  // Page tokens from Meta Facebook OAuth start with EAA; standalone Instagram tokens start with IG or non-EAA
+  if (token && token.startsWith('EAA')) {
+    return buildMetaGraphUrl(path);
   }
-  return buildMetaGraphUrl(path);
+  return `https://graph.instagram.com/v23.0${normalizedPath}`;
 }
 
 async function postToMeta(path: string, params: Record<string, string>) {
@@ -183,7 +185,7 @@ export class InstagramAdapter implements ISocialPlatformAdapter {
   async validateConnection(accessToken: string): Promise<boolean> {
     if (accessToken.startsWith('mock_')) return true;
     try {
-      const res = await fetch(`${buildMetaGraphUrl('/me')}?access_token=${encodeURIComponent(accessToken)}`);
+      const res = await fetch(`${getApiHostUrl('/me', accessToken)}?access_token=${encodeURIComponent(accessToken)}`);
       return res.ok;
     } catch {
       return false;
@@ -198,20 +200,29 @@ export class InstagramAdapter implements ISocialPlatformAdapter {
   }
 
   async publishPost(payload: PublishPayload): Promise<PublishResult> {
+    const isLiveAllowed =
+      payload.allowRealPublishing === true ||
+      getEnv('ALLOW_INSTAGRAM_LIVE_PUBLISH') === 'true' ||
+      getEnv('ALLOW_META_LIVE_PUBLISH') === 'true';
+
+    const isStagingGuard =
+      getEnv('DISABLE_REAL_PUBLISHING') === 'true' ||
+      getEnv('STAGING_MODE') === 'true';
+
     if (
       payload.isMock ||
       payload.accessToken.startsWith('mock_') ||
-      process.env.MOCK_API_MODE === 'true' ||
-      process.env.DISABLE_REAL_PUBLISHING === 'true' ||
-      process.env.STAGING_MODE === 'true'
+      getEnv('MOCK_API_MODE') === 'true' ||
+      (isStagingGuard && !isLiveAllowed)
     ) {
       const mockPostId = `ig_post_${Date.now()}`;
       return {
         success: true,
+        status: 'SIMULATED',
+        statusMessage: '[SIMULATION] Real Instagram broadcast safely blocked by publishing guard',
         externalPostId: mockPostId,
-        externalPostUrl: `https://instagram.com/p/${mockPostId.slice(-8)}`,
+        externalPostUrl: undefined,
         isMockSimulation: true,
-        publishedAt: new Date(),
       };
     }
 
@@ -343,7 +354,8 @@ export class InstagramAdapter implements ISocialPlatformAdapter {
       let permalink = '';
       try {
         // Fetch real permalink
-        const metaRes = await fetch(`https://graph.instagram.com/v21.0/${publish.data.id}?fields=permalink&access_token=${payload.accessToken}`);
+        const permalinkUrl = `${getApiHostUrl(`/${publish.data.id}`, payload.accessToken)}?fields=permalink&access_token=${encodeURIComponent(payload.accessToken)}`;
+        const metaRes = await fetch(permalinkUrl);
         const metaData = await metaRes.json();
         if (metaData.permalink) {
           permalink = metaData.permalink;

@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
       if (status === 'SCHEDULED') {
         whereClause.status = 'SCHEDULED';
       } else if (status === 'PUBLISHED' || status === 'HISTORY') {
-        whereClause.status = { in: ['PUBLISHED', 'INBOX_DRAFT', 'PROCESSING', 'PARTIALLY_FAILED', 'FAILED'] };
+        whereClause.status = { in: ['PUBLISHED', 'INBOX_DRAFT', 'SIMULATED', 'PROCESSING', 'PARTIALLY_FAILED', 'FAILED'] };
       } else if (status === 'DRAFT') {
         whereClause.status = 'DRAFT';
       } else if (status === 'FAILED') {
@@ -58,7 +58,7 @@ export async function GET(req: NextRequest) {
           UPDATE "ContentPost"
           SET "publishedAt" = COALESCE("scheduledFor", "createdAt")
           WHERE "workspaceId" = ${session.workspaceId}
-            AND "status" IN ('PUBLISHED', 'PARTIALLY_FAILED', 'INBOX_DRAFT')
+            AND "status" IN ('PUBLISHED', 'PARTIALLY_FAILED', 'INBOX_DRAFT', 'SIMULATED')
             AND "publishedAt" IS NULL
         `;
       } catch {
@@ -329,7 +329,7 @@ export async function POST(req: NextRequest) {
     // If publishNow was requested, trigger PublishingEngine
     if (publishNow) {
       const publishResult = await PublishingEngine.publishContentPost(post.id);
-      if (publishResult.overallStatus !== 'FAILED') {
+      if (publishResult.overallStatus !== 'FAILED' && publishResult.overallStatus !== 'SIMULATED') {
         await recordPostUsage(session.workspaceId, 'published');
       }
       return NextResponse.json({

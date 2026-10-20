@@ -44,6 +44,9 @@
     "TIKTOK_CLIENT_KEY": "sbaw3b0mwvyk1n00ce",
     "TIKTOK_REDIRECT_URI": "https://app.postnexa.world/tiktok/callback/",
     "ALLOW_TIKTOK_LIVE_DEMO": "true",
-    "TIKTOK_DEMO_USERNAME": "postnexa"
+    "TIKTOK_DEMO_USERNAME": "postnexa",
+    "ALLOW_META_LIVE_PUBLISH": "true",
+    "INSTAGRAM_LIVE_USERNAME": "postnexa.online",
+    "FACEBOOK_LIVE_PAGE_NAME": "Digital Vibes Hub"
   }
 }

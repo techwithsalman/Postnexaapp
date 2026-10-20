@@ -32,6 +32,7 @@ import {
   Eye,
   CheckCircle2,
   Sparkles,
+  ExternalLink,
 } from 'lucide-react';
 import { AiCaptionModal, AiInsertPayload } from '@/components/ai/AiCaptionModal';
 
@@ -1398,6 +1399,8 @@ export default function CreatePostPage() {
                           ? 'bg-amber-50 text-amber-700 border border-amber-200'
                           : res.status === 'RETRYING'
                           ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                          : res.status === 'SIMULATED'
+                          ? 'bg-blue-50 text-blue-700 border border-blue-200'
                           : 'bg-rose-50 text-rose-700 border border-rose-200'
                       }`}
                     >
@@ -1405,6 +1408,8 @@ export default function CreatePostPage() {
                         ? 'CREATOR INBOX DRAFT'
                         : res.status === 'PROCESSING'
                         ? 'PROCESSING VIDEO'
+                        : res.status === 'SIMULATED'
+                        ? 'SIMULATED'
                         : res.status}
                     </span>
                     {(res.statusMessage || res.errorMessage) && (
@@ -1415,6 +1420,17 @@ export default function CreatePostPage() {
                       >
                         {res.statusMessage || res.errorMessage}
                       </span>
+                    )}
+                    {res.externalPostUrl && (
+                      <a
+                        href={res.externalPostUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-bold text-[#F16A21] hover:underline mt-0.5"
+                      >
+                        <span>View Live Post</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
                     )}
                   </div>
                 </div>

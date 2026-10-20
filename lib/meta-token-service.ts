@@ -180,7 +180,14 @@ export function buildPublicMediaUrl(mediaUrl?: string | null) {
   if (!mediaUrl) return undefined;
   if (/^https?:\/\//i.test(mediaUrl)) return mediaUrl;
 
-  const appUrl = (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const appUrl = (
+    getEnv('APP_URL') ||
+    getEnv('NEXT_PUBLIC_APP_URL') ||
+    process.env.APP_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    'https://app.postnexa.world'
+  ).replace(/\/$/, '');
   const path = mediaUrl.startsWith('/') ? mediaUrl : `/${mediaUrl}`;
   return `${appUrl}${path}`;
 }
+

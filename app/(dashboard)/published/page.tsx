@@ -228,6 +228,8 @@ export default function PublishedPostsPage() {
                         className={`font-bold ${
                           post.status === 'PUBLISHED'
                             ? 'text-emerald-600'
+                            : post.status === 'SIMULATED'
+                            ? 'text-blue-600'
                             : post.status === 'INBOX_DRAFT'
                             ? 'text-[#F16A21]'
                             : post.status === 'PROCESSING'
@@ -239,6 +241,8 @@ export default function PublishedPostsPage() {
                       >
                         {post.status === 'PUBLISHED'
                           ? 'Published Successfully'
+                          : post.status === 'SIMULATED'
+                          ? 'Simulation (Publishing Guard)'
                           : post.status === 'INBOX_DRAFT'
                           ? 'Sent to Creator Inbox'
                           : post.status === 'PROCESSING'
@@ -294,6 +298,8 @@ export default function PublishedPostsPage() {
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                             : p.status === 'PROCESSING' || p.status === 'INBOX_DRAFT'
                             ? 'bg-orange-50 text-orange-700 border border-orange-200'
+                            : p.status === 'SIMULATED'
+                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
                             : 'bg-red-50 text-red-700 border border-red-200'
                         }`}
                       >
@@ -303,6 +309,10 @@ export default function PublishedPostsPage() {
 
                     {p.status === 'PUBLISHED' ? (
                       <p className="text-xs text-emerald-600 font-medium">Live broadcast verified</p>
+                    ) : p.status === 'SIMULATED' ? (
+                      <p className="text-xs text-blue-700 leading-relaxed bg-blue-50 p-2.5 rounded-lg border border-blue-200 break-words font-medium">
+                        {p.errorMessage || '[SIMULATION] Real broadcast safely blocked by publishing guard'}
+                      </p>
                     ) : p.status === 'INBOX_DRAFT' ? (
                       <p className="text-xs text-orange-700 leading-relaxed bg-[#FFF4EE] p-2.5 rounded-lg border border-orange-200 break-words font-medium">
                         {p.errorMessage || 'Sent to TikTok Creator Inbox (Draft)'}

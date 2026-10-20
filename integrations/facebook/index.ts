@@ -15,6 +15,7 @@ import {
   buildPublicMediaUrl,
   sanitizeMetaErrorMessage,
 } from '../../lib/meta-token-service';
+import { getEnv } from '../../lib/env';
 
 async function postToMeta(path: string, params: Record<string, string>) {
   const res = await fetch(buildMetaGraphUrl(path), {
@@ -134,20 +135,29 @@ export class FacebookAdapter implements ISocialPlatformAdapter {
   }
 
   async publishPost(payload: PublishPayload): Promise<PublishResult> {
+    const isLiveAllowed =
+      payload.allowRealPublishing === true ||
+      getEnv('ALLOW_FACEBOOK_LIVE_PUBLISH') === 'true' ||
+      getEnv('ALLOW_META_LIVE_PUBLISH') === 'true';
+
+    const isStagingGuard =
+      getEnv('DISABLE_REAL_PUBLISHING') === 'true' ||
+      getEnv('STAGING_MODE') === 'true';
+
     if (
       payload.isMock ||
       payload.accessToken.startsWith('mock_') ||
-      process.env.MOCK_API_MODE === 'true' ||
-      process.env.DISABLE_REAL_PUBLISHING === 'true' ||
-      process.env.STAGING_MODE === 'true'
+      getEnv('MOCK_API_MODE') === 'true' ||
+      (isStagingGuard && !isLiveAllowed)
     ) {
       const mockId = `fb_post_${Date.now()}`;
       return {
         success: true,
+        status: 'SIMULATED',
+        statusMessage: '[SIMULATION] Real Facebook broadcast safely blocked by publishing guard',
         externalPostId: mockId,
-        externalPostUrl: `https://facebook.com/posts/${mockId.slice(-8)}`,
+        externalPostUrl: undefined,
         isMockSimulation: true,
-        publishedAt: new Date(),
       };
     }
 
@@ -157,8 +167,8 @@ export class FacebookAdapter implements ISocialPlatformAdapter {
 
       // Diagnostic token check
       try {
-        const appId = process.env.META_APP_ID || process.env.FACEBOOK_APP_ID || '';
-        const appSecret = process.env.META_APP_SECRET || process.env.FACEBOOK_APP_SECRET || '';
+        const appId = getEnv('META_APP_ID') || getEnv('FACEBOOK_APP_ID');
+        const appSecret = getEnv('META_APP_SECRET') || getEnv('FACEBOOK_APP_SECRET');
         const debugRes = await fetch(buildMetaGraphUrl('/debug_token') + `?input_token=${payload.accessToken}&access_token=${appId}|${appSecret}`).then(r => r.json());
         const tokenData = debugRes?.data || {};
         console.error(`TOKEN TYPE: ${tokenData.type || 'UNKNOWN'}`);

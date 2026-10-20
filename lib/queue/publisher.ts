@@ -15,7 +15,7 @@ import {
 
 export interface PublishExecutionResult {
   contentPostId: string;
-  overallStatus: 'PUBLISHED' | 'INBOX_DRAFT' | 'PROCESSING' | 'PARTIALLY_FAILED' | 'FAILED' | 'RETRYING';
+  overallStatus: 'PUBLISHED' | 'INBOX_DRAFT' | 'SIMULATED' | 'PROCESSING' | 'PARTIALLY_FAILED' | 'FAILED' | 'RETRYING';
   platformResults: Array<{
     platformPostId: string;
     platform: string;
@@ -426,6 +426,7 @@ export class PublishingEngine {
     let processingCount = 0;
     let failCount = 0;
     let retryingCount = 0;
+    let simulatedCount = 0;
 
     for (const pPost of post.platformPosts) {
       // 1. Fetch fresh record from DB to prevent concurrent worker duplicate execution
@@ -716,23 +717,22 @@ export class PublishingEngine {
           getEnv('DISABLE_REAL_PUBLISHING') === 'true' ||
           getEnv('STAGING_MODE') === 'true';
 
-        // Controlled TikTok Demo Mode:
+        const currentUsername = (pPost.socialAccount.username || '').trim().toLowerCase().replace(/^@/, '');
+        const currentAccountName = (pPost.socialAccount.name || '').trim().toLowerCase();
+        const currentPlatformId = (pPost.socialAccount.platformAccountId || '').trim();
+        const currentDbAccountId = (pPost.socialAccount.id || '').trim();
+
+        // 1. Controlled TikTok Demo Mode:
         // Real publishing is ONLY permitted for TikTok when ALLOW_TIKTOK_LIVE_DEMO === 'true'
         // and optionally matching TIKTOK_DEMO_USERNAME or TIKTOK_DEMO_ACCOUNT_ID.
-        // All other platforms (INSTAGRAM, FACEBOOK, YOUTUBE, LINKEDIN, X, PINTEREST)
-        // are ALWAYS intercepted and simulated so existing platforms remain 100% protected.
         const isTikTok = pPost.platform === 'TIKTOK';
-        const isLiveDemoEnabled = getEnv('ALLOW_TIKTOK_LIVE_DEMO') === 'true';
+        const isTikTokLiveEnabled = getEnv('ALLOW_TIKTOK_LIVE_DEMO') === 'true';
 
         const demoUsername = getEnv('TIKTOK_DEMO_USERNAME').trim().toLowerCase().replace(/^@/, '');
         const demoAccountId = getEnv('TIKTOK_DEMO_ACCOUNT_ID').trim();
 
-        const currentUsername = (pPost.socialAccount.username || '').trim().toLowerCase().replace(/^@/, '');
-        const currentPlatformId = (pPost.socialAccount.platformAccountId || '').trim();
-        const currentDbAccountId = (pPost.socialAccount.id || '').trim();
-
         const isAuthorizedTikTokDemoAccount =
-          isLiveDemoEnabled &&
+          isTikTokLiveEnabled &&
           isTikTok &&
           Boolean(
             (!demoUsername && !demoAccountId) ||
@@ -740,18 +740,78 @@ export class PublishingEngine {
             (demoAccountId && (currentPlatformId === demoAccountId || currentDbAccountId === demoAccountId))
           );
 
-        // Real publishing is only performed if authorized for TikTok live demo, or if staging guard is inactive.
-        // Non-TikTok platforms (Facebook, Instagram, etc.) are ALWAYS simulated when staging guard is active.
-        const shouldSimulate = isAuthorizedTikTokDemoAccount ? false : (isStagingGuard || !isTikTok);
+        // 2. Controlled Instagram Live Publishing:
+        // Real publishing is ONLY permitted for Instagram when ALLOW_INSTAGRAM_LIVE_PUBLISH === 'true'
+        // or ALLOW_META_LIVE_PUBLISH === 'true'
+        // matching INSTAGRAM_LIVE_USERNAME (defaults to 'postnexa.online') or INSTAGRAM_LIVE_ACCOUNT_ID.
+        const isInstagram = pPost.platform === 'INSTAGRAM';
+        const isInstagramLiveEnabled =
+          getEnv('ALLOW_INSTAGRAM_LIVE_PUBLISH') === 'true' ||
+          getEnv('ALLOW_META_LIVE_PUBLISH') === 'true';
+
+        const adminIgUsername = (getEnv('INSTAGRAM_LIVE_USERNAME') || 'postnexa.online')
+          .trim()
+          .toLowerCase()
+          .replace(/^@/, '');
+        const adminIgAccountId = getEnv('INSTAGRAM_LIVE_ACCOUNT_ID').trim();
+
+        const isAuthorizedInstagramLiveAccount =
+          isInstagramLiveEnabled &&
+          isInstagram &&
+          Boolean(
+            (!adminIgUsername && !adminIgAccountId) ||
+            (adminIgUsername && (currentUsername === adminIgUsername || currentUsername === `@${adminIgUsername}`)) ||
+            (adminIgAccountId && (currentPlatformId === adminIgAccountId || currentDbAccountId === adminIgAccountId))
+          );
+
+        // 3. Controlled Facebook Live Publishing:
+        // Real publishing is ONLY permitted for Facebook when ALLOW_FACEBOOK_LIVE_PUBLISH === 'true'
+        // or ALLOW_META_LIVE_PUBLISH === 'true'
+        // matching FACEBOOK_LIVE_PAGE_NAME (defaults to 'Digital Vibes Hub') or FACEBOOK_LIVE_USERNAME
+        // or FACEBOOK_LIVE_ACCOUNT_ID / PAGE_ID.
+        const isFacebook = pPost.platform === 'FACEBOOK';
+        const isFacebookLiveEnabled =
+          getEnv('ALLOW_FACEBOOK_LIVE_PUBLISH') === 'true' ||
+          getEnv('ALLOW_META_LIVE_PUBLISH') === 'true';
+
+        const adminFbPageName = (getEnv('FACEBOOK_LIVE_PAGE_NAME') || 'digital vibes hub')
+          .trim()
+          .toLowerCase();
+        const adminFbUsername = getEnv('FACEBOOK_LIVE_USERNAME')
+          .trim()
+          .toLowerCase()
+          .replace(/^@/, '');
+        const adminFbAccountId = (getEnv('FACEBOOK_LIVE_ACCOUNT_ID') || getEnv('FACEBOOK_LIVE_PAGE_ID')).trim();
+
+        const isAuthorizedFacebookLiveAccount =
+          isFacebookLiveEnabled &&
+          isFacebook &&
+          Boolean(
+            (!adminFbPageName && !adminFbUsername && !adminFbAccountId) ||
+            (adminFbPageName && currentAccountName === adminFbPageName) ||
+            (adminFbUsername && currentUsername === adminFbUsername) ||
+            (adminFbAccountId && (currentPlatformId === adminFbAccountId || currentDbAccountId === adminFbAccountId))
+          );
+
+        // Guard evaluation:
+        // When staging guard is active, only explicitly authorized accounts are allowed live.
+        // All other platforms (YouTube, LinkedIn, X, Pinterest, Snapchat) and non-authorized accounts
+        // are ALWAYS intercepted and simulated so production remains 100% protected.
+        const isAuthorizedAdminAccount =
+          isAuthorizedTikTokDemoAccount ||
+          isAuthorizedInstagramLiveAccount ||
+          isAuthorizedFacebookLiveAccount;
+
+        const shouldSimulate = isStagingGuard ? !isAuthorizedAdminAccount : false;
 
         let result;
         if (shouldSimulate) {
           console.log(`[PUBLISHING GUARD] Real publishing to ${pPost.platform} intercepted and safely simulated.`);
           result = {
             success: true,
-            status: (pPost.platform === 'TIKTOK' && metadataObj?.postMode === 'INBOX') ? ('INBOX_DRAFT' as const) : ('PUBLISHED' as const),
+            status: (pPost.platform === 'TIKTOK' && metadataObj?.postMode === 'INBOX') ? ('INBOX_DRAFT' as const) : ('SIMULATED' as const),
             externalPostId: `sim_${Date.now()}_${pPost.id}`,
-            externalPostUrl: `https://app.postnexa.world/simulated/${pPost.platform.toLowerCase()}/${pPost.id}`,
+            externalPostUrl: undefined,
             statusMessage: `[SIMULATION] Real ${pPost.platform} broadcast safely blocked by publishing guard`,
           };
         } else {
@@ -767,6 +827,7 @@ export class PublishingEngine {
             platformAccountId: pPost.socialAccount.platformAccountId,
             isMock: pPost.socialAccount.isMock,
             existingExternalPostId: currentPlatformPost.externalPostId || undefined,
+            allowRealPublishing: true,
             onPostInitialized: async (publishId: string) => {
               await prisma.platformPost.update({
                 where: { id: currentPlatformPost.id },
@@ -791,6 +852,8 @@ export class PublishingEngine {
             successCount++;
           } else if (postStatus === 'INBOX_DRAFT') {
             inboxDraftCount++;
+          } else if (postStatus === 'SIMULATED') {
+            simulatedCount++;
           } else {
             processingCount++;
           }
@@ -801,18 +864,18 @@ export class PublishingEngine {
             data: {
               status: postStatus,
               externalPostId: result.externalPostId || currentPlatformPost.externalPostId,
-              externalPostUrl: result.externalPostUrl,
+              externalPostUrl: result.externalPostUrl || null,
               errorMessage: result.statusMessage || null,
             },
           });
 
-          const isTerminalSuccess = postStatus === 'PUBLISHED' || postStatus === 'INBOX_DRAFT';
+          const isTerminalSuccess = postStatus === 'PUBLISHED' || postStatus === 'INBOX_DRAFT' || postStatus === 'SIMULATED';
           await prisma.publishingJob.update({
             where: { id: job.id },
             data: {
-              status: isTerminalSuccess ? 'PUBLISHED' : 'PROCESSING',
+              status: isTerminalSuccess ? postStatus : 'PROCESSING',
               completedAt: isTerminalSuccess ? new Date() : null,
-              errorMessage: isTerminalSuccess ? null : (result.statusMessage || null),
+              errorMessage: isTerminalSuccess ? (result.statusMessage || null) : null,
             },
           });
 
@@ -984,15 +1047,17 @@ export class PublishingEngine {
     }
 
     // Determine final master status
-    let finalStatus: 'PUBLISHED' | 'INBOX_DRAFT' | 'PROCESSING' | 'PARTIALLY_FAILED' | 'FAILED' | 'RETRYING' = 'PUBLISHED';
-    const totalCount = successCount + failCount + processingCount + inboxDraftCount + retryingCount;
+    let finalStatus: 'PUBLISHED' | 'INBOX_DRAFT' | 'SIMULATED' | 'PROCESSING' | 'PARTIALLY_FAILED' | 'FAILED' | 'RETRYING' = 'PUBLISHED';
+    const totalCount = successCount + failCount + processingCount + inboxDraftCount + retryingCount + simulatedCount;
     if (successCount === totalCount && successCount > 0) {
       finalStatus = 'PUBLISHED';
+    } else if (simulatedCount === totalCount && simulatedCount > 0) {
+      finalStatus = 'SIMULATED';
     } else if (inboxDraftCount === totalCount && inboxDraftCount > 0) {
       finalStatus = 'INBOX_DRAFT';
-    } else if (successCount + inboxDraftCount === totalCount && (successCount > 0 || inboxDraftCount > 0)) {
+    } else if (successCount + inboxDraftCount + simulatedCount === totalCount && (successCount > 0 || inboxDraftCount > 0)) {
       finalStatus = successCount > 0 ? 'PUBLISHED' : 'INBOX_DRAFT';
-    } else if (retryingCount > 0 && successCount === 0 && failCount === 0) {
+    } else if (retryingCount > 0 && successCount === 0 && failCount === 0 && simulatedCount === 0) {
       finalStatus = 'RETRYING';
     } else if (retryingCount > 0 && (successCount > 0 || processingCount > 0)) {
       finalStatus = 'PROCESSING';
@@ -1022,8 +1087,10 @@ export class PublishingEngine {
       data: {
         workspaceId: post.workspaceId,
         userId: post.userId,
-        action: 'POST_PUBLISHED',
-        details: `Published post across ${successCount + inboxDraftCount + processingCount}/${post.platformPosts.length} platforms (${finalStatus})`,
+        action: finalStatus === 'SIMULATED' ? 'POST_SIMULATED' : 'POST_PUBLISHED',
+        details: finalStatus === 'SIMULATED'
+          ? `Simulated post across ${simulatedCount} platform(s) (Publishing guard active)`
+          : `Published post across ${successCount + inboxDraftCount + processingCount}/${post.platformPosts.length} platforms (${finalStatus})`,
       },
     });
 
@@ -1034,6 +1101,8 @@ export class PublishingEngine {
         userId: post.userId,
         title: finalStatus === 'PUBLISHED'
           ? 'Post Published'
+          : finalStatus === 'SIMULATED'
+          ? 'Post Simulated'
           : finalStatus === 'INBOX_DRAFT'
           ? 'Post Sent to Creator Inbox'
           : finalStatus === 'RETRYING'
@@ -1046,6 +1115,8 @@ export class PublishingEngine {
         message:
           finalStatus === 'PUBLISHED'
             ? `Your content was successfully published to ${successCount} platform(s).`
+            : finalStatus === 'SIMULATED'
+            ? `Real broadcast was safely blocked by publishing guard (simulation mode).`
             : finalStatus === 'INBOX_DRAFT'
             ? `Your content was sent to TikTok Creator Inbox draft.`
             : finalStatus === 'RETRYING'
@@ -1053,7 +1124,7 @@ export class PublishingEngine {
             : finalStatus === 'PROCESSING'
             ? `Your content was uploaded to ${processingCount} channel(s) and is currently processing / in draft.`
             : `${successCount} published, ${failCount} failed across connected accounts.`,
-        type: finalStatus === 'PUBLISHED' ? 'SUCCESS' : finalStatus === 'INBOX_DRAFT' ? 'INFO' : finalStatus === 'PROCESSING' ? 'INFO' : finalStatus === 'RETRYING' ? 'WARNING' : finalStatus === 'PARTIALLY_FAILED' ? 'WARNING' : 'ERROR',
+        type: finalStatus === 'PUBLISHED' ? 'SUCCESS' : finalStatus === 'SIMULATED' ? 'INFO' : finalStatus === 'INBOX_DRAFT' ? 'INFO' : finalStatus === 'PROCESSING' ? 'INFO' : finalStatus === 'RETRYING' ? 'WARNING' : finalStatus === 'PARTIALLY_FAILED' ? 'WARNING' : 'ERROR',
         link: `/published`,
       },
     });
