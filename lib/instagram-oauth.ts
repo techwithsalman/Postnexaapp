@@ -28,6 +28,18 @@ export function randomToken(bytes = 32): string {
   return randomBytes(bytes).toString('hex');
 }
 
+export function normalizeInstagramRedirectUri(uri?: string | null): string {
+  if (!uri) return DEFAULT_INSTAGRAM_REDIRECT_URI;
+  let cleaned = uri.trim();
+  // Strip all trailing slashes
+  cleaned = cleaned.replace(/\/+$/, '');
+  // Guard against accidental http in production for postnexa.world
+  if (process.env.NODE_ENV === 'production' && cleaned.startsWith('http://app.postnexa.world')) {
+    cleaned = cleaned.replace('http://', 'https://');
+  }
+  return cleaned;
+}
+
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
@@ -39,22 +51,23 @@ export function getInstagramConfig(requireSecret: boolean, req?: any) {
     process.env.INSTAGRAM_APP_ID?.trim() ||
     DEFAULT_INSTAGRAM_APP_ID;
 
+  // Instagram App Secret must be strictly isolated from Facebook (no fallback to META_APP_SECRET)
   const appSecret =
     getEnv('INSTAGRAM_APP_SECRET') ||
-    process.env.INSTAGRAM_APP_SECRET?.trim() ||
-    getEnv('META_APP_SECRET') ||
-    process.env.META_APP_SECRET?.trim();
+    process.env.INSTAGRAM_APP_SECRET?.trim();
   
   const appUrl = getBaseUrl(req);
-  const redirectUri =
+  const rawRedirectUri =
     getEnv('INSTAGRAM_REDIRECT_URI') ||
     process.env.INSTAGRAM_REDIRECT_URI?.trim() ||
     (appUrl ? `${appUrl}/api/oauth/instagram/callback` : DEFAULT_INSTAGRAM_REDIRECT_URI);
 
+  const redirectUri = normalizeInstagramRedirectUri(rawRedirectUri);
+
   if (!appId || (requireSecret && !appSecret)) {
     throw new InstagramOAuthError(
       'INSTAGRAM_CONFIG_MISSING',
-      'Instagram OAuth is not configured. Missing App ID or Secret.',
+      'Instagram OAuth is not configured. Missing Instagram App ID or Secret.',
       500
     );
   }
@@ -124,47 +137,108 @@ export async function consumeInstagramOAuthState(state: string, session: Session
   return stateRecord;
 }
 
-export async function exchangeInstagramCode(code: string, redirectUri: string) {
+export async function exchangeInstagramCode(code: string, redirectUri?: string) {
   const config = getInstagramConfig(true);
+  
+  // Clean code strictly preserving all valid characters without stripping valid codes
+  const cleanCode = code ? code.trim() : '';
 
-  // 1. Exchange Code for Short-Lived Token
+  // Resolve the redirectUri: prioritize canonical config.redirectUri, but reconcile with stored redirectUri
+  // Trailing slashes stripped and HTTPS enforced on app.postnexa.world
+  const canonicalRedirectUri = normalizeInstagramRedirectUri(config.redirectUri);
+  let effectiveRedirectUri = canonicalRedirectUri;
+
+  if (redirectUri) {
+    const cleanedStored = normalizeInstagramRedirectUri(redirectUri);
+    // Ignore legacy Netlify URLs or techwithsalman fallback URLs
+    if (
+      !cleanedStored.includes('netlify.app') &&
+      !cleanedStored.includes('app.techwithsalman.online')
+    ) {
+      effectiveRedirectUri = cleanedStored;
+    }
+  }
+
+  // Safe diagnostics (NEVER log code, secret, or token values)
+  console.log('[Instagram OAuth Diagnostic] Initiating token exchange:', {
+    client_id: config.appId,
+    redirect_uri: effectiveRedirectUri,
+    code_length: cleanCode.length,
+    has_secret: Boolean(config.appSecret),
+    secret_length: config.appSecret ? config.appSecret.length : 0,
+    matches_canonical: effectiveRedirectUri === canonicalRedirectUri,
+  });
+
+  const params = new URLSearchParams({
+    client_id: config.appId!,
+    client_secret: config.appSecret!,
+    grant_type: 'authorization_code',
+    redirect_uri: effectiveRedirectUri,
+    code: cleanCode,
+  });
+
+  // 1. Exchange Code for Short-Lived Token using x-www-form-urlencoded string body
   const shortLivedRes = await fetch('https://api.instagram.com/oauth/access_token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: config.appId!,
-      client_secret: config.appSecret!,
-      grant_type: 'authorization_code',
-      redirect_uri: redirectUri,
-      code,
-    }),
+    body: params.toString(),
   });
 
-  const shortLivedData = await shortLivedRes.json();
+  const shortLivedData: any = await shortLivedRes.json();
   if (!shortLivedRes.ok || !shortLivedData.access_token) {
-    console.error('[Instagram OAuth] Short-lived token error:', shortLivedData);
-    throw new InstagramOAuthError('TOKEN_EXCHANGE_FAILED', 'Failed to exchange Instagram authorization code.', 400);
+    const errorDetails = {
+      status: shortLivedRes.status,
+      type: shortLivedData?.error?.type || shortLivedData?.error_type || 'Unknown',
+      code: shortLivedData?.error?.code || shortLivedData?.code || 'Unknown',
+      error_subcode: shortLivedData?.error?.error_subcode,
+      message: shortLivedData?.error?.message || shortLivedData?.error_message || 'Token exchange failed',
+      fbtrace_id: shortLivedData?.error?.fbtrace_id,
+      redirect_uri_used: effectiveRedirectUri,
+    };
+    console.error('[Instagram OAuth] Short-lived token exchange failed:', errorDetails);
+    throw new InstagramOAuthError(
+      'TOKEN_EXCHANGE_FAILED',
+      shortLivedData?.error?.message || 'Failed to exchange Instagram authorization code.',
+      shortLivedRes.status || 400
+    );
   }
 
   const shortLivedToken = shortLivedData.access_token;
 
   // 2. Exchange for Long-Lived Token
   const longLivedRes = await fetch(
-    `https://graph.instagram.com/access_token?grant_type=ig_exchange_token&client_secret=${config.appSecret}&access_token=${shortLivedToken}`
+    `https://graph.instagram.com/access_token?grant_type=ig_exchange_token&client_secret=${encodeURIComponent(config.appSecret!)}&access_token=${encodeURIComponent(shortLivedToken)}`
   );
-  const longLivedData = await longLivedRes.json();
+  const longLivedData: any = await longLivedRes.json();
+  if (!longLivedRes.ok || !longLivedData.access_token) {
+    console.error('[Instagram OAuth] Long-lived token exchange warning:', {
+      status: longLivedRes.status,
+      type: longLivedData?.error?.type,
+      message: longLivedData?.error?.message,
+    });
+  }
   
   const accessToken = longLivedData.access_token || shortLivedToken;
   const expiresIn = longLivedData.expires_in || 5184000; // default 60 days
   const expiresAt = new Date(Date.now() + expiresIn * 1000);
 
   // 3. Fetch User Profile
-  const userRes = await fetch(`https://graph.instagram.com/v23.0/me?fields=id,username,name,profile_picture_url&access_token=${accessToken}`);
-  const userData = await userRes.json();
+  const userRes = await fetch(
+    `https://graph.instagram.com/v23.0/me?fields=id,username,name,profile_picture_url&access_token=${encodeURIComponent(accessToken)}`
+  );
+  const userData: any = await userRes.json();
 
   if (!userRes.ok || !userData.id) {
-    console.error('[Instagram OAuth] User profile error:', userData);
-    throw new InstagramOAuthError('PROFILE_FETCH_FAILED', 'Failed to retrieve Instagram profile data.', 400);
+    console.error('[Instagram OAuth] User profile error:', {
+      status: userRes.status,
+      type: userData?.error?.type,
+      message: userData?.error?.message,
+    });
+    throw new InstagramOAuthError(
+      'PROFILE_FETCH_FAILED',
+      userData?.error?.message || 'Failed to retrieve Instagram profile data.',
+      userRes.status || 400
+    );
   }
 
   return {

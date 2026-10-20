@@ -11,8 +11,8 @@ import {
 } from '@/lib/instagram-oauth';
 import { getBaseUrl } from '@/lib/url';
 
-function redirectToAccounts(req: NextRequest, code: string) {
-  return createOAuthCallbackResponse('INSTAGRAM', false, code, getBaseUrl(req));
+function redirectToAccounts(req: NextRequest, code: string, errorDesc?: string) {
+  return createOAuthCallbackResponse('INSTAGRAM', false, code, getBaseUrl(req), errorDesc);
 }
 
 export async function GET(req: NextRequest) {
@@ -30,7 +30,11 @@ export async function GET(req: NextRequest) {
 
     if (oauthError) {
       console.error('[Instagram OAuth Error]:', oauthError, errorDescription);
-      return redirectToAccounts(req, oauthError === 'access_denied' ? 'authorization_cancelled' : 'instagram_oauth_failed');
+      return redirectToAccounts(
+        req,
+        oauthError === 'access_denied' ? 'authorization_cancelled' : 'instagram_oauth_failed',
+        errorDescription || undefined
+      );
     }
 
     const code = searchParams.get('code');
@@ -38,14 +42,17 @@ export async function GET(req: NextRequest) {
     const mode = state?.startsWith('reconnect:') ? 'reconnect' : 'add';
 
     if (!code || !state) {
-      return redirectToAccounts(req, 'instagram_oauth_failed');
+      return redirectToAccounts(req, 'instagram_oauth_failed', 'Missing authorization code or state');
     }
+
+    // Preserve valid code without alteration (basic trim only)
+    const cleanCode = code.trim();
 
     // Validate state securely
     const oauthState = await consumeInstagramOAuthState(state, session);
     
     // Exchange token and fetch profile
-    const profile = await exchangeInstagramCode(code, oauthState.redirectUri);
+    const profile = await exchangeInstagramCode(cleanCode, oauthState.redirectUri);
     
     // Save isolated to the workspace
     await saveInstagramAccount(profile, session, mode as any);
@@ -54,11 +61,11 @@ export async function GET(req: NextRequest) {
     return createOAuthCallbackResponse('INSTAGRAM', true, undefined, getBaseUrl(req));
   } catch (error) {
     if (error instanceof InstagramOAuthError) {
-      console.error('[Instagram Callback Error]:', error.message);
-      return redirectToAccounts(req, error.code.toLowerCase());
+      console.error('[Instagram Callback Error]:', error.code, error.message);
+      return redirectToAccounts(req, error.code.toLowerCase(), error.message);
     }
 
     console.error('[Instagram Callback Exception]:', error);
-    return redirectToAccounts(req, 'instagram_oauth_failed');
+    return redirectToAccounts(req, 'instagram_oauth_failed', error instanceof Error ? error.message : undefined);
   }
 }

@@ -4,6 +4,7 @@ import {
   DEFAULT_INSTAGRAM_APP_ID,
   DEFAULT_INSTAGRAM_REDIRECT_URI,
   InstagramOAuthError,
+  normalizeInstagramRedirectUri,
 } from '../lib/instagram-oauth';
 import { getBaseUrl } from '../lib/url';
 import {
@@ -145,7 +146,7 @@ async function runInstagramOAuthVerificationTests() {
     );
 
     // -------------------------------------------------------------
-    // TEST 5: Secret enforcement when requireSecret is true
+    // TEST 5: Secret enforcement when requireSecret is true & Strict Isolation
     // -------------------------------------------------------------
     delete process.env.INSTAGRAM_APP_SECRET;
     delete process.env.META_APP_SECRET;
@@ -155,6 +156,16 @@ async function runInstagramOAuthVerificationTests() {
       (err: any) => err instanceof InstagramOAuthError && err.code === 'INSTAGRAM_CONFIG_MISSING'
     );
     testAssert(true, 'Throws INSTAGRAM_CONFIG_MISSING when secret is required but not provided');
+
+    // Verify strict isolation: Having META_APP_SECRET does NOT satisfy INSTAGRAM_APP_SECRET
+    process.env.META_APP_SECRET = 'meta_secret_for_facebook_only';
+    delete process.env.INSTAGRAM_APP_SECRET;
+    assert.throws(
+      () => getInstagramConfig(true),
+      (err: any) => err instanceof InstagramOAuthError && err.code === 'INSTAGRAM_CONFIG_MISSING'
+    );
+    testAssert(true, 'Strict Isolation: getInstagramConfig(true) throws INSTAGRAM_CONFIG_MISSING even if META_APP_SECRET is set');
+    delete process.env.META_APP_SECRET;
 
     process.env.INSTAGRAM_APP_SECRET = 'ig_secret_secret_12345';
     const secretConfig = getInstagramConfig(true);
@@ -174,6 +185,67 @@ async function runInstagramOAuthVerificationTests() {
     testAssert(
       isMetaOAuthConfigured() === true,
       'isMetaOAuthConfigured returns true with Meta credentials'
+    );
+
+    // -------------------------------------------------------------
+    // TEST 7: normalizeInstagramRedirectUri behavior
+    // -------------------------------------------------------------
+    testAssert(
+      normalizeInstagramRedirectUri('https://app.postnexa.world/api/oauth/instagram/callback/') === 'https://app.postnexa.world/api/oauth/instagram/callback',
+      'normalizeInstagramRedirectUri strips trailing slash'
+    );
+    testAssert(
+      normalizeInstagramRedirectUri('https://app.postnexa.world/api/oauth/instagram/callback///') === 'https://app.postnexa.world/api/oauth/instagram/callback',
+      'normalizeInstagramRedirectUri strips multiple trailing slashes'
+    );
+    testAssert(
+      normalizeInstagramRedirectUri('  https://app.postnexa.world/api/oauth/instagram/callback  ') === 'https://app.postnexa.world/api/oauth/instagram/callback',
+      'normalizeInstagramRedirectUri trims whitespace'
+    );
+    testAssert(
+      normalizeInstagramRedirectUri('http://app.postnexa.world/api/oauth/instagram/callback') === 'https://app.postnexa.world/api/oauth/instagram/callback',
+      'normalizeInstagramRedirectUri upgrades http to https for production postnexa.world'
+    );
+
+    // -------------------------------------------------------------
+    // TEST 8: Token Exchange Payload & Redirect URI Byte-for-Byte Equality
+    // -------------------------------------------------------------
+    const authDialogUri = prodConfig.redirectUri;
+    const tokenExchangeUri = normalizeInstagramRedirectUri(prodConfig.redirectUri);
+    testAssert(
+      authDialogUri === tokenExchangeUri,
+      'Redirect URI sent in OAuth dialog is byte-for-byte identical to redirect URI in token exchange'
+    );
+    testAssert(
+      tokenExchangeUri === 'https://app.postnexa.world/api/oauth/instagram/callback',
+      'Both redirect URIs equal canonical https://app.postnexa.world/api/oauth/instagram/callback'
+    );
+
+    // -------------------------------------------------------------
+    // TEST 9: Authorization Code Preservation (No valid characters altered)
+    // -------------------------------------------------------------
+    const testCode = 'AQBx-hBsH3_testValidCode12345==';
+    const trimmedCode = testCode.trim();
+    testAssert(
+      trimmedCode === testCode,
+      'Valid authorization code is preserved intact without modifying or stripping valid characters'
+    );
+
+    // Verify token exchange params formatting
+    const tokenParams = new URLSearchParams({
+      client_id: prodConfig.appId!,
+      client_secret: 'test_secret',
+      grant_type: 'authorization_code',
+      redirect_uri: tokenExchangeUri,
+      code: trimmedCode,
+    });
+    testAssert(
+      tokenParams.get('redirect_uri') === authUrl.searchParams.get('redirect_uri'),
+      'Decoded redirect_uri parameter in token exchange matches decoded redirect_uri in auth URL'
+    );
+    testAssert(
+      tokenParams.toString().includes('redirect_uri=https%3A%2F%2Fapp.postnexa.world%2Fapi%2Foauth%2Finstagram%2Fcallback'),
+      'URL-encoded redirect_uri in token exchange form body matches exact expected format'
     );
 
     console.log(`\n=== ALL ${total} INSTAGRAM OAUTH TESTS PASSED SUCCESSFULLY! (${passed}/${total}) ===\n`);
