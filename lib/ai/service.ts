@@ -22,7 +22,7 @@ export function resolveAiProvider(): ProviderConfig {
         503
       );
     }
-    const model = getEnv('GEMINI_MODEL', 'gemini-2.0-flash');
+    const model = getEnv('GEMINI_MODEL', 'gemini-3.8-flash');
     return { provider: 'gemini', apiKey, model };
   }
 
@@ -42,7 +42,7 @@ export function resolveAiProvider(): ProviderConfig {
   // Automatic selection when AI_PROVIDER is not set: prefer Gemini, then OpenAI
   const geminiKey = getEnv('GEMINI_API_KEY');
   if (geminiKey) {
-    const model = getEnv('GEMINI_MODEL', 'gemini-2.0-flash');
+    const model = getEnv('GEMINI_MODEL', 'gemini-3.8-flash');
     return { provider: 'gemini', apiKey: geminiKey, model };
   }
 

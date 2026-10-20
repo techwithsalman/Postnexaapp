@@ -200,7 +200,7 @@ describe('AI Caption & Hashtag Generator Suite', () => {
       }
     });
 
-    it('defaults to currently supported gemini-2.0-flash model when GEMINI_MODEL is not set', () => {
+    it('defaults to currently supported gemini-3.8-flash model when GEMINI_MODEL is not set', () => {
       const originalGemini = process.env.GEMINI_API_KEY;
       const originalModel = process.env.GEMINI_MODEL;
 
@@ -211,7 +211,7 @@ describe('AI Caption & Hashtag Generator Suite', () => {
         const config = resolveAiProvider();
         assert.strictEqual(config.provider, 'gemini');
         assert.strictEqual(config.apiKey, 'test-gemini-key-12345');
-        assert.strictEqual(config.model, 'gemini-2.0-flash');
+        assert.strictEqual(config.model, 'gemini-3.8-flash');
       } finally {
         if (originalGemini) {
           process.env.GEMINI_API_KEY = originalGemini;

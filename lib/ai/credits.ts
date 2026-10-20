@@ -55,7 +55,7 @@ async function lockWorkspaceRow(tx: any, workspaceId: string): Promise<void> {
     const envUrl = getDatabaseUrl();
     const isPostgres = envUrl.startsWith('postgres://') || envUrl.startsWith('postgresql://');
     if (isPostgres) {
-      await tx.$executeRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
     }
   } catch (err: any) {
     console.warn('[AI Credits Lock Warning]', err?.message);
