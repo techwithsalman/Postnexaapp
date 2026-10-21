@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter, useParams } from 'next/navigation';
 import {
@@ -15,26 +16,46 @@ import {
   Maximize2,
   Type,
   Square,
-  Circle,
   Image as ImageIcon,
   Layout,
   Tag,
   Sparkles,
   Layers,
-  ChevronRight,
   Sliders,
   Check,
   Send,
   Upload,
   RotateCcw,
-  AlignLeft,
-  AlignCenter,
-  AlignRight,
-  Bold,
-  Italic,
-  FileImage,
+  Palette,
+  Loader2,
+  CheckCircle2,
+  Clock,
+  ChevronRight,
+  FolderOpen,
 } from 'lucide-react';
-import { SYSTEM_STUDIO_TEMPLATES, StudioTemplateDefinition } from '@/lib/studio/templates-data';
+import { FabricCanvasRef } from '@/components/studio/FabricCanvas';
+import { LayerItem, BrandKitDetail, SOCIAL_PRESETS } from '@/lib/studio/fabric-types';
+import { StudioTemplateDefinition } from '@/lib/studio/templates-data';
+import ElementsPanel from '@/components/studio/panels/ElementsPanel';
+import TextPanel from '@/components/studio/panels/TextPanel';
+import UploadsPanel from '@/components/studio/panels/UploadsPanel';
+import LayersPanel from '@/components/studio/panels/LayersPanel';
+import PropertiesPanel from '@/components/studio/panels/PropertiesPanel';
+import TemplatesPanel from '@/components/studio/panels/TemplatesPanel';
+import BrandKitPanel from '@/components/studio/panels/BrandKitPanel';
+import ExportModal from '@/components/studio/ExportModal';
+
+// Dynamically import FabricCanvas with SSR disabled for Next.js & Cloudflare Worker safety
+const FabricCanvas = dynamic(() => import('@/components/studio/FabricCanvas'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-full flex flex-col items-center justify-center bg-slate-950/60 p-8 text-slate-400">
+      <Loader2 className="w-8 h-8 animate-spin text-orange-500 mb-3" />
+      <p className="text-sm font-semibold text-slate-300">Initializing Fabric Visual Studio...</p>
+      <p className="text-xs text-slate-400 mt-1">Mounting client-side canvas engine</p>
+    </div>
+  ),
+});
 
 interface DesignProjectDetail {
   id: string;
@@ -47,51 +68,50 @@ interface DesignProjectDetail {
   version: number;
 }
 
-interface BrandKitDetail {
-  id: string;
-  name: string;
-  primaryColor: string;
-  secondaryColor: string;
-  accentColor: string;
-  backgroundColor: string;
-  fontHeading: string;
-  fontBody: string;
-  logoUrl?: string;
-}
-
 export default function StudioEditorPage() {
   const router = useRouter();
   const params = useParams();
   const projectId = params?.id as string;
 
+  const canvasRef = useRef<FabricCanvasRef | null>(null);
+
+  // Core state
   const [project, setProject] = useState<DesignProjectDetail | null>(null);
   const [brandKit, setBrandKit] = useState<BrandKitDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'dirty'>('saved');
-  const [activeLeftTab, setActiveLeftTab] = useState<'templates' | 'elements' | 'text' | 'uploads' | 'brand' | 'ai'>('templates');
 
-  // Zoom & Viewport state
-  const [zoomLevel, setZoomLevel] = useState(100);
-  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  // Left Drawer navigation
+  const [activeTab, setActiveTab] = useState<'templates' | 'elements' | 'text' | 'uploads' | 'brand' | 'layers'>('templates');
+  const [isDrawerOpen, setIsDrawerOpen] = useState(true);
 
-  // Editable elements state in artboard
-  const [elements, setElements] = useState<any[]>([]);
-  const [canvasBg, setCanvasBg] = useState('#FFFFFF');
-
-  // Uploads list from workspace
+  // Inspector & selection state
+  const [activeObject, setActiveObject] = useState<any | null>(null);
+  const [layers, setLayers] = useState<LayerItem[]>([]);
+  const [canvasBg, setCanvasBg] = useState<string>('#FFFFFF');
   const [workspaceMedia, setWorkspaceMedia] = useState<any[]>([]);
-  const [isExporting, setIsExporting] = useState(false);
-  const artboardRef = useRef<HTMLDivElement>(null);
+
+  // History & Zoom state
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [zoomOption, setZoomOption] = useState<number | 'fit'>('fit');
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+
+  // Autosave timer ref
+  const autosaveTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     if (projectId) {
-      loadProjectData();
+      loadProject();
       loadBrandKit();
       loadWorkspaceMedia();
     }
+    return () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    };
   }, [projectId]);
 
-  const loadProjectData = async () => {
+  const loadProject = async () => {
     setIsLoading(true);
     try {
       const res = await fetch(`/api/studio/projects/${projectId}`);
@@ -99,18 +119,12 @@ export default function StudioEditorPage() {
         const data = await res.json();
         setProject(data.project);
 
-        // Parse initial canvas elements
         if (data.project.canvasData) {
           try {
             const parsed = JSON.parse(data.project.canvasData);
-            if (Array.isArray(parsed.objects)) {
-              setElements(parsed.objects);
-            }
-            if (parsed.background) {
-              setCanvasBg(parsed.background);
-            }
+            if (parsed.background) setCanvasBg(parsed.background);
           } catch {
-            // initial default
+            // default
           }
         }
       } else {
@@ -132,819 +146,381 @@ export default function StudioEditorPage() {
         setBrandKit(data.brandKit);
       }
     } catch (err) {
-      console.warn('Brand kit load error:', err);
+      console.warn('Brand kit error:', err);
     }
   };
 
   const loadWorkspaceMedia = async () => {
     try {
-      const res = await fetch('/api/media?limit=20&type=image');
+      const res = await fetch('/api/media?limit=30&type=image');
       if (res.ok) {
         const data = await res.json();
         setWorkspaceMedia(data.media || []);
       }
     } catch (err) {
-      console.warn('Media library load error:', err);
+      console.warn('Media load error:', err);
     }
   };
 
-  // Debounced Autosave
-  const triggerAutosave = async (newElements: any[], newBg: string) => {
-    setSaveStatus('saving');
-    try {
-      const serialized = JSON.stringify({
-        version: '5.3.0',
-        background: newBg,
-        objects: newElements,
-      });
+  // Debounced Autosave to Cloudflare R2 / Neon Database
+  const handleCanvasModified = (canvasJSON: any) => {
+    setSaveStatus('dirty');
 
-      await fetch(`/api/studio/projects/${projectId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          canvasData: serialized,
-        }),
-      });
-
-      setSaveStatus('saved');
-    } catch (err) {
-      console.error('Autosave error:', err);
-      setSaveStatus('dirty');
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
     }
+
+    autosaveTimerRef.current = setTimeout(async () => {
+      setSaveStatus('saving');
+      try {
+        const serialized = JSON.stringify(canvasJSON);
+        await fetch(`/api/studio/projects/${projectId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ canvasData: serialized }),
+        });
+        setSaveStatus('saved');
+      } catch (err) {
+        console.error('Autosave error:', err);
+        setSaveStatus('dirty');
+      }
+    }, 1200);
   };
 
-  const handleUpdateTitle = async (newTitle: string) => {
+  // Update Title
+  const handleTitleChange = async (newTitle: string) => {
     if (!project) return;
-    setProject({ ...project, title: newTitle });
+    const trimmed = newTitle.trim() || 'Untitled Design';
+    setProject({ ...project, title: trimmed });
+
     try {
       await fetch(`/api/studio/projects/${projectId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: newTitle }),
+        body: JSON.stringify({ title: trimmed }),
       });
     } catch (err) {
       console.error('Title update error:', err);
     }
   };
 
-  // Add Shape Element
-  const handleAddShape = (type: 'rect' | 'circle' | 'badge') => {
-    const id = `el_${Date.now()}`;
-    let newElement: any;
+  // Switch Dimensions Preset
+  const handleSelectPresetDimensions = async (presetKey: string) => {
+    const preset = SOCIAL_PRESETS[presetKey];
+    if (!preset || !project) return;
 
-    if (type === 'rect') {
-      newElement = {
-        id,
-        type: 'rect',
-        left: 100,
-        top: 100,
-        width: 300,
-        height: 200,
-        rx: 16,
-        ry: 16,
-        fill: brandKit?.primaryColor || '#F16A21',
-        opacity: 1,
-      };
-    } else if (type === 'circle') {
-      newElement = {
-        id,
-        type: 'circle',
-        left: 150,
-        top: 150,
-        radius: 120,
-        fill: brandKit?.accentColor || '#FFCE38',
-        opacity: 0.9,
-      };
-    } else {
-      newElement = {
-        id,
-        type: 'badge',
-        left: 100,
-        top: 80,
-        width: 220,
-        height: 48,
-        rx: 24,
-        ry: 24,
-        fill: brandKit?.primaryColor || '#F16A21',
-        text: 'LIMITED OFFER',
-      };
-    }
+    if (!confirm(`Switch dimensions to ${preset.label} (${preset.width}x${preset.height}px)?`)) return;
 
-    const updated = [...elements, newElement];
-    setElements(updated);
-    setSelectedElementId(id);
-    triggerAutosave(updated, canvasBg);
-  };
-
-  // Add Text Element
-  const handleAddText = (role: 'heading' | 'subheading' | 'body') => {
-    const id = `el_${Date.now()}`;
-    const newElement = {
-      id,
-      type: 'text',
-      role,
-      left: 80,
-      top: role === 'heading' ? 180 : role === 'subheading' ? 320 : 420,
-      width: (project?.width || 1080) - 160,
-      text:
-        role === 'heading'
-          ? 'Enter Your Viral Headline'
-          : role === 'subheading'
-          ? 'Add an engaging supporting message or key benefit here.'
-          : 'Detailed description, call to action, or key bullet points for your audience.',
-      fontSize: role === 'heading' ? 56 : role === 'subheading' ? 32 : 22,
-      fontWeight: role === 'heading' ? '800' : role === 'subheading' ? '600' : '400',
-      fontFamily: role === 'heading' ? brandKit?.fontHeading || 'Inter' : brandKit?.fontBody || 'Inter',
-      fill: role === 'heading' ? brandKit?.secondaryColor || '#1E293B' : '#64748B',
-      textAlign: 'left',
-    };
-
-    const updated = [...elements, newElement];
-    setElements(updated);
-    setSelectedElementId(id);
-    triggerAutosave(updated, canvasBg);
-  };
-
-  // Insert image asset into canvas
-  const handleAddImage = (imgUrl: string) => {
-    const id = `el_${Date.now()}`;
-    const newElement = {
-      id,
-      type: 'image',
-      left: 120,
-      top: 160,
-      width: 400,
-      height: 400,
-      src: imgUrl,
-    };
-    const updated = [...elements, newElement];
-    setElements(updated);
-    setSelectedElementId(id);
-    triggerAutosave(updated, canvasBg);
-  };
-
-  // Apply Brand Kit
-  const handleApplyBrandKit = () => {
-    if (!brandKit) return;
-
-    setCanvasBg(brandKit.backgroundColor);
-    const updated = elements.map((el) => {
-      if (el.role === 'heading') {
-        return {
-          ...el,
-          fill: brandKit.primaryColor,
-          fontFamily: brandKit.fontHeading,
-        };
-      }
-      if (el.role === 'subheading' || el.role === 'body') {
-        return {
-          ...el,
-          fill: brandKit.secondaryColor,
-          fontFamily: brandKit.fontBody,
-        };
-      }
-      if (el.type === 'rect' || el.type === 'badge') {
-        return {
-          ...el,
-          fill: brandKit.primaryColor,
-        };
-      }
-      if (el.type === 'circle') {
-        return {
-          ...el,
-          fill: brandKit.accentColor,
-        };
-      }
-      return el;
+    setProject({
+      ...project,
+      width: preset.width,
+      height: preset.height,
+      category: preset.category,
     });
 
-    setElements(updated);
-    triggerAutosave(updated, brandKit.backgroundColor);
-  };
-
-  // Apply Pre-made Template Blueprint
-  const handleApplyTemplate = (tmpl: StudioTemplateDefinition) => {
-    if (!confirm(`Apply "${tmpl.title}"? This will replace your current artboard layout.`)) return;
-
-    if (tmpl.canvasData) {
-      if (tmpl.canvasData.background) setCanvasBg(tmpl.canvasData.background);
-      if (Array.isArray(tmpl.canvasData.objects)) {
-        setElements(tmpl.canvasData.objects);
-        triggerAutosave(tmpl.canvasData.objects, tmpl.canvasData.background || '#FFFFFF');
-      }
-    }
-  };
-
-  // Export to R2 and Send directly to Post Composer
-  const handleExportToComposer = async () => {
-    setIsExporting(true);
     try {
-      // 1. Create client-side raster snapshot using offscreen canvas
-      const width = project?.width || 1080;
-      const height = project?.height || 1080;
-      const offscreen = document.createElement('canvas');
-      offscreen.width = width;
-      offscreen.height = height;
-      const ctx = offscreen.getContext('2d');
-
-      if (ctx) {
-        // Draw background
-        ctx.fillStyle = canvasBg;
-        ctx.fillRect(0, 0, width, height);
-
-        // Draw elements in z-order
-        for (const el of elements) {
-          ctx.save();
-          if (el.opacity) ctx.globalAlpha = el.opacity;
-
-          if (el.type === 'rect') {
-            ctx.fillStyle = el.fill || '#F16A21';
-            ctx.fillRect(el.left || 0, el.top || 0, el.width || 200, el.height || 100);
-          } else if (el.type === 'circle') {
-            ctx.fillStyle = el.fill || '#FFCE38';
-            ctx.beginPath();
-            ctx.arc(el.left + el.radius, el.top + el.radius, el.radius || 50, 0, Math.PI * 2);
-            ctx.fill();
-          } else if (el.type === 'text') {
-            ctx.fillStyle = el.fill || '#1E293B';
-            ctx.font = `${el.fontWeight || '400'} ${el.fontSize || 32}px ${el.fontFamily || 'sans-serif'}`;
-            ctx.fillText(el.text || '', el.left || 50, el.top || 100);
-          }
-          ctx.restore();
-        }
-      }
-
-      // Convert offscreen canvas to binary Blob
-      const blob = await new Promise<Blob | null>((resolve) =>
-        offscreen.toBlob((b) => resolve(b), 'image/png', 1.0)
-      );
-
-      if (!blob) throw new Error('Could not render canvas to image.');
-
-      // Upload rendered image directly to Cloudflare R2
-      const filename = `${project?.title?.replace(/\s+/g, '-').toLowerCase() || 'design'}-${Date.now()}.png`;
-      const formData = new FormData();
-      formData.append('file', new File([blob], filename, { type: 'image/png' }));
-
-      const uploadRes = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!uploadRes.ok) {
-        throw new Error('Upload to R2 storage failed.');
-      }
-
-      const uploadData = await uploadRes.json();
-      const media = uploadData.media;
-
-      // Update project record with latest exportedMediaAssetId
       await fetch(`/api/studio/projects/${projectId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          exportedMediaAssetId: media.id,
-          thumbnailUrl: media.url,
+          width: preset.width,
+          height: preset.height,
+          category: preset.category,
         }),
       });
-
-      // Synchronize into Create Post composer draft state
-      const composerDraft = {
-        mediaFile: {
-          id: media.id,
-          url: media.url,
-          thumbnailUrl: media.thumbnailUrl,
-          name: media.originalName,
-          size: media.size,
-          mimeType: media.mimeType,
-        },
-        masterCaption: `Check out our latest update! Designed in PostNexa Studio. ✨`,
-        syncCaptions: true,
-      };
-
-      if (typeof window !== 'undefined') {
-        window.sessionStorage.setItem('smos:create-post-composer', JSON.stringify(composerDraft));
-      }
-
-      // Seamless redirect to composer
-      router.push(`/create-post?fromStudio=true&mediaId=${media.id}&designId=${projectId}`);
-    } catch (err: any) {
-      console.error('Export error:', err);
-      alert(err?.message || 'Failed to export design to composer.');
-      setIsExporting(false);
+    } catch (err) {
+      console.error('Preset dimension change error:', err);
     }
   };
 
-  // Client-Side Direct Download (PNG)
-  const handleDownload = () => {
-    const width = project?.width || 1080;
-    const height = project?.height || 1080;
-    const offscreen = document.createElement('canvas');
-    offscreen.width = width;
-    offscreen.height = height;
-    const ctx = offscreen.getContext('2d');
+  // Apply Pre-made Template Blueprint
+  const handleApplyTemplate = async (tmpl: StudioTemplateDefinition) => {
+    if (!confirm(`Apply "${tmpl.title}"? This will replace your current artboard layout.`)) return;
 
-    if (ctx) {
-      ctx.fillStyle = canvasBg;
-      ctx.fillRect(0, 0, width, height);
-
-      for (const el of elements) {
-        ctx.save();
-        if (el.opacity) ctx.globalAlpha = el.opacity;
-        if (el.type === 'rect') {
-          ctx.fillStyle = el.fill || '#F16A21';
-          ctx.fillRect(el.left || 0, el.top || 0, el.width || 200, el.height || 100);
-        } else if (el.type === 'circle') {
-          ctx.fillStyle = el.fill || '#FFCE38';
-          ctx.beginPath();
-          ctx.arc(el.left + el.radius, el.top + el.radius, el.radius || 50, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (el.type === 'text') {
-          ctx.fillStyle = el.fill || '#1E293B';
-          ctx.font = `${el.fontWeight || '400'} ${el.fontSize || 32}px ${el.fontFamily || 'sans-serif'}`;
-          ctx.fillText(el.text || '', el.left || 50, el.top || 100);
-        }
-        ctx.restore();
-      }
+    if (canvasRef.current && tmpl.canvasData) {
+      await canvasRef.current.loadFromJSON(tmpl.canvasData);
+      setCanvasBg(tmpl.canvasData.background || '#FFFFFF');
+      handleCanvasModified(tmpl.canvasData);
     }
+  };
 
-    const a = document.createElement('a');
-    a.download = `${project?.title || 'design'}.png`;
-    a.href = offscreen.toDataURL('image/png');
-    a.click();
+  // Apply Brand Kit
+  const handleApplyBrandKit = () => {
+    if (!brandKit || !canvasRef.current) return;
+    canvasRef.current.applyBrandKit(brandKit);
+    if (brandKit.backgroundColor) setCanvasBg(brandKit.backgroundColor);
+  };
+
+  // Insert Logo
+  const handleInsertLogo = async (logoUrl: string) => {
+    if (!canvasRef.current) return;
+    await canvasRef.current.insertLogo(logoUrl);
   };
 
   if (isLoading || !project) {
     return (
-      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center space-y-3 text-white">
-        <div className="w-8 h-8 border-3 border-orange-500 border-t-transparent rounded-full animate-spin" />
-        <p className="text-xs font-semibold text-slate-400">Loading your canvas project...</p>
+      <div className="flex h-screen items-center justify-center bg-slate-950 text-slate-400">
+        <Loader2 className="w-8 h-8 animate-spin text-orange-500 mb-2" />
+        <span className="ml-3 text-sm font-medium">Loading PostNexa Design Project...</span>
       </div>
     );
   }
 
-  // Calculate scaled artboard viewport
-  const baseWidth = project.width;
-  const baseHeight = project.height;
-  const displayScale = (zoomLevel / 100) * 0.45; // scale factor to fit comfortably on 1080p
-
   return (
-    <div className="min-h-screen flex flex-col bg-slate-900 text-slate-100 select-none overflow-hidden">
-      {/* 1. TOP STUDIO TOOLBAR */}
-      <header className="h-14 border-b border-slate-800 bg-slate-950 px-4 flex items-center justify-between shrink-0 z-30">
-        <div className="flex items-center gap-3">
+    <div className="flex flex-col h-screen bg-slate-950 text-slate-100 overflow-hidden font-sans">
+      {/* 1. TOP HEADER & STUDIO TOOLBAR */}
+      <header className="h-14 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md px-4 flex items-center justify-between flex-shrink-0 z-20 select-none">
+        {/* Left: Back & Title */}
+        <div className="flex items-center gap-3 min-w-0">
           <Link
             href="/studio"
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
-            title="Back to Studio Hub"
+            className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors flex items-center gap-1.5 text-xs font-semibold"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">Studio</span>
           </Link>
 
-          {/* Editable Project Title */}
+          <div className="w-[1px] h-5 bg-slate-800" />
+
+          {/* Editable Title */}
           <input
             type="text"
             value={project.title}
-            onChange={(e) => handleUpdateTitle(e.target.value)}
-            className="text-xs sm:text-sm font-bold bg-transparent text-white border-b border-transparent hover:border-slate-700 focus:border-orange-500 focus:outline-none px-1 py-0.5 max-w-[220px] truncate"
-            title="Click to rename design"
+            onChange={(e) => setProject({ ...project, title: e.target.value })}
+            onBlur={(e) => handleTitleChange(e.target.value)}
+            className="bg-transparent font-bold text-sm text-slate-100 hover:bg-slate-800/60 focus:bg-slate-800 px-2 py-1 rounded border border-transparent focus:border-slate-700 outline-none max-w-[200px] sm:max-w-[280px] truncate"
           />
 
-          <span className="text-[11px] font-semibold text-slate-400 bg-slate-800/80 px-2 py-0.5 rounded-md border border-slate-700">
-            {project.width} × {project.height}
-          </span>
+          {/* Format & Dimensions Pill */}
+          <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800/80 border border-slate-700/60 text-[11px] font-mono text-slate-300">
+            <span>{project.width}×{project.height}</span>
+            <span className="text-slate-400">•</span>
+            <span className="text-slate-400 capitalize">{project.category.replace('_', ' ').toLowerCase()}</span>
+          </div>
 
-          {/* Autosave status indicator */}
-          <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-400">
-            {saveStatus === 'saving' ? (
-              <span className="text-amber-400 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" /> Saving...
+          {/* Autosave Status */}
+          <div className="flex items-center gap-1.5 text-xs font-medium pl-1">
+            {saveStatus === 'saving' && (
+              <span className="flex items-center gap-1 text-slate-400">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-500" />
+                <span className="hidden md:inline text-[11px]">Saving...</span>
               </span>
-            ) : (
-              <span className="text-emerald-400 flex items-center gap-1">
-                <Check className="w-3.5 h-3.5" /> Saved
+            )}
+            {saveStatus === 'saved' && (
+              <span className="flex items-center gap-1 text-green-400">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span className="hidden md:inline text-[11px]">Saved</span>
+              </span>
+            )}
+            {saveStatus === 'dirty' && (
+              <span className="flex items-center gap-1 text-amber-400">
+                <Clock className="w-3.5 h-3.5" />
+                <span className="hidden md:inline text-[11px]">Unsaved</span>
               </span>
             )}
           </div>
         </div>
 
-        {/* Action Controls */}
+        {/* Center: Undo / Redo & Zoom */}
+        <div className="flex items-center gap-1 bg-slate-950/60 p-1 rounded-xl border border-slate-800">
+          <button
+            onClick={() => canvasRef.current?.undo()}
+            disabled={!canUndo}
+            title="Undo (Ctrl+Z)"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => canvasRef.current?.redo()}
+            disabled={!canRedo}
+            title="Redo (Ctrl+Y)"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+
+          <div className="w-[1px] h-4 bg-slate-800 mx-1" />
+
+          {/* Zoom Selector */}
+          <select
+            value={zoomOption}
+            onChange={(e) => {
+              const val = e.target.value === 'fit' ? 'fit' : parseFloat(e.target.value);
+              setZoomOption(val);
+              canvasRef.current?.setZoomScale(val);
+            }}
+            className="bg-transparent text-xs font-mono font-bold text-slate-300 hover:text-white px-2 py-1 rounded outline-none cursor-pointer"
+          >
+            <option value="fit" className="bg-slate-900 text-slate-200">Fit Screen</option>
+            <option value="0.25" className="bg-slate-900 text-slate-200">25%</option>
+            <option value="0.5" className="bg-slate-900 text-slate-200">50%</option>
+            <option value="0.75" className="bg-slate-900 text-slate-200">75%</option>
+            <option value="1.0" className="bg-slate-900 text-slate-200">100%</option>
+            <option value="1.5" className="bg-slate-900 text-slate-200">150%</option>
+          </select>
+        </div>
+
+        {/* Right: Actions */}
         <div className="flex items-center gap-2">
           {brandKit && (
             <button
               onClick={handleApplyBrandKit}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-orange-500/40 bg-orange-500/10 hover:bg-orange-500/20 text-orange-400 text-xs font-bold transition-colors"
-              title="Apply your brand colors and fonts"
+              title="Apply brand colors and typography"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition-colors"
             >
-              <Tag className="w-3.5 h-3.5" />
-              Apply Brand
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span>Apply Brand</span>
             </button>
           )}
 
           <button
-            onClick={handleDownload}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors"
+            onClick={() => setIsExportModalOpen(true)}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 active:bg-orange-700 text-white text-xs font-bold shadow-md shadow-orange-950/40 transition-all"
           >
-            <Download className="w-3.5 h-3.5" />
-            Download
-          </button>
-
-          <button
-            onClick={handleExportToComposer}
-            disabled={isExporting}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#F16A21] hover:bg-[#D95610] text-white text-xs font-bold shadow-xs hover:shadow-sm transition-all"
-          >
-            <Send className="w-3.5 h-3.5" />
-            {isExporting ? 'Exporting to R2...' : 'Use in Post'}
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Export & Publish</span>
           </button>
         </div>
       </header>
 
-      {/* 2. MAIN STUDIO WORKSPACE */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Left Vertical Icon Bar */}
-        <div className="w-16 border-r border-slate-800 bg-slate-950 flex flex-col items-center py-3 gap-2 shrink-0 z-20">
-          <button
-            onClick={() => setActiveLeftTab('templates')}
-            className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-[10px] font-bold transition-all w-14 ${
-              activeLeftTab === 'templates' ? 'bg-orange-500 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-900'
-            }`}
-          >
-            <Layout className="w-4 h-4" />
-            Templates
-          </button>
+      {/* 2. MAIN WORKSPACE BODY */}
+      <div className="flex-1 flex overflow-hidden relative">
+        {/* LEFT TOOL STRIP (Icon-based switcher) */}
+        <aside className="w-16 bg-slate-900 border-r border-slate-800 flex flex-col items-center py-4 gap-2 flex-shrink-0 z-10 select-none">
+          {[
+            { id: 'templates', label: 'Templates', icon: Layout },
+            { id: 'elements', label: 'Shapes', icon: Square },
+            { id: 'text', label: 'Text', icon: Type },
+            { id: 'uploads', label: 'Uploads', icon: Upload },
+            { id: 'brand', label: 'Brand Kit', icon: Palette },
+            { id: 'layers', label: 'Layers', icon: Layers },
+          ].map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id && isDrawerOpen;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  if (activeTab === item.id) {
+                    setIsDrawerOpen(!isDrawerOpen);
+                  } else {
+                    setActiveTab(item.id as any);
+                    setIsDrawerOpen(true);
+                  }
+                }}
+                className={`w-12 h-12 rounded-xl flex flex-col items-center justify-center gap-1 transition-all ${
+                  isActive
+                    ? 'bg-orange-500/15 text-orange-400 border border-orange-500/40'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                }`}
+                title={item.label}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[9px] font-bold tracking-tight">{item.label}</span>
+              </button>
+            );
+          })}
+        </aside>
 
-          <button
-            onClick={() => setActiveLeftTab('elements')}
-            className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-[10px] font-bold transition-all w-14 ${
-              activeLeftTab === 'elements' ? 'bg-orange-500 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-900'
-            }`}
-          >
-            <Square className="w-4 h-4" />
-            Elements
-          </button>
+        {/* LEFT TOOL DRAWER (Expandable sub-panel) */}
+        {isDrawerOpen && (
+          <aside className="w-80 bg-slate-900/95 border-r border-slate-800 flex flex-col flex-shrink-0 overflow-y-auto z-10 shadow-xl transition-all">
+            {activeTab === 'templates' && <TemplatesPanel onApplyTemplate={handleApplyTemplate} />}
+            {activeTab === 'elements' && (
+              <ElementsPanel
+                onAddShape={(type) => canvasRef.current?.addShape(type)}
+                brandPrimary={brandKit?.primaryColor}
+                brandAccent={brandKit?.accentColor}
+              />
+            )}
+            {activeTab === 'text' && (
+              <TextPanel
+                onAddText={(preset) => canvasRef.current?.addText(preset)}
+                brandHeadingFont={brandKit?.fontHeading}
+                brandBodyFont={brandKit?.fontBody}
+              />
+            )}
+            {activeTab === 'uploads' && (
+              <UploadsPanel
+                onInsertImage={(url) => canvasRef.current?.addImage(url)}
+                workspaceMedia={workspaceMedia}
+                onRefreshMedia={loadWorkspaceMedia}
+              />
+            )}
+            {activeTab === 'brand' && (
+              <BrandKitPanel
+                brandKit={brandKit}
+                onApplyBrandKit={handleApplyBrandKit}
+                onInsertLogo={handleInsertLogo}
+              />
+            )}
+            {activeTab === 'layers' && (
+              <LayersPanel
+                layers={layers}
+                onReorder={(from, to) => canvasRef.current?.reorderLayer(from, to)}
+                onToggleLock={(idx) => canvasRef.current?.toggleLayerLock(idx)}
+                onToggleVisibility={(idx) => canvasRef.current?.toggleLayerVisibility(idx)}
+                onDeleteLayer={(idx) => canvasRef.current?.deleteLayer(idx)}
+              />
+            )}
+          </aside>
+        )}
 
-          <button
-            onClick={() => setActiveLeftTab('text')}
-            className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-[10px] font-bold transition-all w-14 ${
-              activeLeftTab === 'text' ? 'bg-orange-500 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-900'
-            }`}
-          >
-            <Type className="w-4 h-4" />
-            Text
-          </button>
-
-          <button
-            onClick={() => setActiveLeftTab('uploads')}
-            className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-[10px] font-bold transition-all w-14 ${
-              activeLeftTab === 'uploads' ? 'bg-orange-500 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-900'
-            }`}
-          >
-            <FileImage className="w-4 h-4" />
-            Media
-          </button>
-
-          <button
-            onClick={() => setActiveLeftTab('brand')}
-            className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-[10px] font-bold transition-all w-14 ${
-              activeLeftTab === 'brand' ? 'bg-orange-500 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-900'
-            }`}
-          >
-            <Tag className="w-4 h-4" />
-            Brand Kit
-          </button>
-
-          <button
-            onClick={() => setActiveLeftTab('ai')}
-            className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-[10px] font-bold transition-all w-14 ${
-              activeLeftTab === 'ai' ? 'bg-orange-500 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-900'
-            }`}
-          >
-            <Sparkles className="w-4 h-4 text-amber-300" />
-            AI Copilot
-          </button>
-        </div>
-
-        {/* Left Secondary Drawer Panel */}
-        <div className="w-72 border-r border-slate-800 bg-slate-900/90 backdrop-blur-xs flex flex-col shrink-0 overflow-y-auto p-4 space-y-4 z-10 scrollbar-none">
-          {activeLeftTab === 'templates' && (
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider">Social Templates</h3>
-              <p className="text-[11px] text-slate-400">Click any blueprint to load it into your canvas.</p>
-              <div className="space-y-2.5 pt-1">
-                {SYSTEM_STUDIO_TEMPLATES.map((tmpl) => (
-                  <div
-                    key={tmpl.id}
-                    onClick={() => handleApplyTemplate(tmpl)}
-                    className="p-3 rounded-xl bg-slate-800/80 border border-slate-700 hover:border-orange-500 hover:bg-slate-800 cursor-pointer transition-all space-y-1.5 group"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white group-hover:text-orange-400 transition-colors">
-                        {tmpl.title}
-                      </span>
-                      <span className="text-[10px] font-semibold text-slate-400">{tmpl.niche}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 line-clamp-1">{tmpl.description}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {activeLeftTab === 'elements' && (
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider">Elements & Shapes</h3>
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
-                <button
-                  onClick={() => handleAddShape('rect')}
-                  className="p-3 rounded-xl bg-slate-800 border border-slate-700 hover:border-orange-500 flex flex-col items-center justify-center gap-1.5 transition-all text-xs font-semibold"
-                >
-                  <Square className="w-5 h-5 text-orange-400" />
-                  Rectangle
-                </button>
-                <button
-                  onClick={() => handleAddShape('circle')}
-                  className="p-3 rounded-xl bg-slate-800 border border-slate-700 hover:border-orange-500 flex flex-col items-center justify-center gap-1.5 transition-all text-xs font-semibold"
-                >
-                  <Circle className="w-5 h-5 text-amber-400" />
-                  Circle
-                </button>
-                <button
-                  onClick={() => handleAddShape('badge')}
-                  className="col-span-2 p-3 rounded-xl bg-slate-800 border border-slate-700 hover:border-orange-500 flex items-center justify-center gap-2 transition-all text-xs font-semibold"
-                >
-                  <Sparkles className="w-4 h-4 text-orange-400" />
-                  CTA Pill Badge
-                </button>
-              </div>
-
-              <div className="pt-2">
-                <label className="block text-[11px] font-bold text-slate-400 mb-1.5">Canvas Background</label>
-                <div className="flex items-center gap-2 p-1.5 rounded-xl border border-slate-700 bg-slate-800">
-                  <input
-                    type="color"
-                    value={canvasBg}
-                    onChange={(e) => {
-                      setCanvasBg(e.target.value);
-                      triggerAutosave(elements, e.target.value);
-                    }}
-                    className="w-7 h-7 rounded-lg border-0 cursor-pointer bg-transparent"
-                  />
-                  <input
-                    type="text"
-                    value={canvasBg}
-                    onChange={(e) => {
-                      setCanvasBg(e.target.value);
-                      triggerAutosave(elements, e.target.value);
-                    }}
-                    className="w-full bg-transparent text-xs font-mono uppercase focus:outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {activeLeftTab === 'text' && (
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider">Add Typography</h3>
-              <div className="space-y-2 pt-1">
-                <button
-                  onClick={() => handleAddText('heading')}
-                  className="w-full text-left p-3 rounded-xl bg-slate-800 border border-slate-700 hover:border-orange-500 transition-all"
-                >
-                  <p className="text-base font-extrabold text-white">Add a Headline</p>
-                  <p className="text-[11px] text-slate-400">Bold 56px H1 text for viral hooks</p>
-                </button>
-
-                <button
-                  onClick={() => handleAddText('subheading')}
-                  className="w-full text-left p-3 rounded-xl bg-slate-800 border border-slate-700 hover:border-orange-500 transition-all"
-                >
-                  <p className="text-sm font-bold text-white">Add a Subheading</p>
-                  <p className="text-[11px] text-slate-400">Medium 32px H2 text for value</p>
-                </button>
-
-                <button
-                  onClick={() => handleAddText('body')}
-                  className="w-full text-left p-3 rounded-xl bg-slate-800 border border-slate-700 hover:border-orange-500 transition-all"
-                >
-                  <p className="text-xs font-medium text-white">Add Body Paragraph</p>
-                  <p className="text-[11px] text-slate-400">Regular 22px text for details</p>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {activeLeftTab === 'uploads' && (
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider">Workspace Media</h3>
-              <p className="text-[11px] text-slate-400">Click any image to insert it directly onto your artboard.</p>
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                {workspaceMedia.map((m) => (
-                  <div
-                    key={m.id}
-                    onClick={() => handleAddImage(m.displayUrl || m.thumbnailUrl || m.url)}
-                    className="aspect-square rounded-xl bg-slate-800 border border-slate-700 hover:border-orange-500 cursor-pointer overflow-hidden relative group"
-                  >
-                    <img src={m.displayUrl || m.thumbnailUrl || m.url} alt={m.originalName} className="w-full h-full object-cover" />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {activeLeftTab === 'brand' && (
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider">Brand Kit Palette</h3>
-              {brandKit ? (
-                <div className="space-y-3 pt-1">
-                  <div className="p-3 rounded-xl bg-slate-800 border border-slate-700 space-y-2">
-                    <p className="text-xs font-bold text-white">{brandKit.name}</p>
-                    <div className="flex items-center gap-2">
-                      <span className="w-6 h-6 rounded-md" style={{ backgroundColor: brandKit.primaryColor }} title="Primary" />
-                      <span className="w-6 h-6 rounded-md" style={{ backgroundColor: brandKit.secondaryColor }} title="Secondary" />
-                      <span className="w-6 h-6 rounded-md" style={{ backgroundColor: brandKit.accentColor }} title="Accent" />
-                      <span className="w-6 h-6 rounded-md border border-slate-600" style={{ backgroundColor: brandKit.backgroundColor }} title="Canvas BG" />
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={handleApplyBrandKit}
-                    className="w-full py-2.5 rounded-xl bg-[#F16A21] hover:bg-[#D95610] text-white text-xs font-bold transition-all shadow-xs"
-                  >
-                    Apply Brand Theme
-                  </button>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400">Loading brand kit...</p>
-              )}
-            </div>
-          )}
-
-          {activeLeftTab === 'ai' && (
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-amber-300" /> AI Design Copilot
-              </h3>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Enter your topic and let Gemini generate a high-performing headline, subtext, and color palette.
-              </p>
-              <div className="space-y-2 pt-1">
-                <textarea
-                  rows={3}
-                  placeholder="e.g. Flash 40% off sale on leather bags this weekend only..."
-                  className="w-full p-2.5 text-xs rounded-xl bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
-                />
-                <button
-                  onClick={() => handleAddText('heading')}
-                  className="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold transition-all"
-                >
-                  Generate Layout Idea
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* 3. CENTER RESPONSIVE ARTBOARD STAGE */}
-        <div className="flex-1 bg-slate-900 flex flex-col items-center justify-center p-6 relative overflow-auto">
-          {/* Zoom & Fit Toolbar Overlay */}
-          <div className="absolute bottom-4 left-6 z-10 flex items-center gap-1 bg-slate-950/80 backdrop-blur-md border border-slate-800 rounded-xl p-1 shadow-lg text-xs font-semibold text-slate-300">
-            <button
-              onClick={() => setZoomLevel((z) => Math.max(25, z - 10))}
-              className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white"
-            >
-              <ZoomOut className="w-4 h-4" />
-            </button>
-            <span className="w-12 text-center text-[11px]">{zoomLevel}%</span>
-            <button
-              onClick={() => setZoomLevel((z) => Math.min(200, z + 10))}
-              className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white"
-            >
-              <ZoomIn className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setZoomLevel(100)}
-              className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Interactive Scaled Canvas Container */}
-          <div
-            ref={artboardRef}
-            style={{
-              width: `${baseWidth * displayScale}px`,
-              height: `${baseHeight * displayScale}px`,
-              backgroundColor: canvasBg,
+        {/* CENTER VIEWPORT: INTERACTIVE FABRIC.JS CANVAS */}
+        <main className="flex-1 h-full relative overflow-hidden bg-slate-950">
+          <FabricCanvas
+            ref={canvasRef}
+            width={project.width}
+            height={project.height}
+            initialCanvasData={project.canvasData}
+            onSelectionChange={(obj) => setActiveObject(obj)}
+            onCanvasModified={handleCanvasModified}
+            onLayersChange={(newLayers) => setLayers(newLayers)}
+            onHistoryChange={(u, r) => {
+              setCanUndo(u);
+              setCanRedo(r);
             }}
-            className="rounded-xl shadow-2xl relative transition-all duration-150 overflow-hidden border border-slate-700/60"
-          >
-            {elements.map((el) => {
-              const scaledLeft = (el.left || 0) * displayScale;
-              const scaledTop = (el.top || 0) * displayScale;
-              const scaledWidth = el.width ? el.width * displayScale : undefined;
-              const scaledHeight = el.height ? el.height * displayScale : undefined;
-              const scaledFontSize = el.fontSize ? el.fontSize * displayScale : undefined;
+            brandKit={brandKit}
+          />
+        </main>
 
-              if (el.type === 'rect') {
-                return (
-                  <div
-                    key={el.id}
-                    style={{
-                      position: 'absolute',
-                      left: `${scaledLeft}px`,
-                      top: `${scaledTop}px`,
-                      width: `${scaledWidth}px`,
-                      height: `${scaledHeight}px`,
-                      backgroundColor: el.fill || '#F16A21',
-                      borderRadius: el.rx ? `${el.rx * displayScale}px` : '8px',
-                      opacity: el.opacity ?? 1,
-                    }}
-                    onClick={() => setSelectedElementId(el.id)}
-                    className={`cursor-pointer transition-all ${
-                      selectedElementId === el.id ? 'ring-2 ring-orange-500' : ''
-                    }`}
-                  />
-                );
-              }
-
-              if (el.type === 'circle') {
-                const scaledRadius = (el.radius || 50) * displayScale;
-                return (
-                  <div
-                    key={el.id}
-                    style={{
-                      position: 'absolute',
-                      left: `${scaledLeft}px`,
-                      top: `${scaledTop}px`,
-                      width: `${scaledRadius * 2}px`,
-                      height: `${scaledRadius * 2}px`,
-                      backgroundColor: el.fill || '#FFCE38',
-                      borderRadius: '50%',
-                      opacity: el.opacity ?? 1,
-                    }}
-                    onClick={() => setSelectedElementId(el.id)}
-                    className={`cursor-pointer transition-all ${
-                      selectedElementId === el.id ? 'ring-2 ring-orange-500' : ''
-                    }`}
-                  />
-                );
-              }
-
-              if (el.type === 'text') {
-                return (
-                  <div
-                    key={el.id}
-                    style={{
-                      position: 'absolute',
-                      left: `${scaledLeft}px`,
-                      top: `${scaledTop}px`,
-                      width: scaledWidth ? `${scaledWidth}px` : 'auto',
-                      fontSize: `${scaledFontSize}px`,
-                      fontWeight: el.fontWeight || '600',
-                      fontFamily: el.fontFamily || 'Inter',
-                      color: el.fill || '#1E293B',
-                      textAlign: el.textAlign || 'left',
-                      lineHeight: 1.2,
-                    }}
-                    onClick={() => setSelectedElementId(el.id)}
-                    className={`cursor-pointer transition-all leading-tight ${
-                      selectedElementId === el.id ? 'ring-2 ring-orange-500 rounded p-1' : ''
-                    }`}
-                  >
-                    {el.text}
-                  </div>
-                );
-              }
-
-              if (el.type === 'image') {
-                return (
-                  <img
-                    key={el.id}
-                    src={el.src}
-                    alt="asset"
-                    style={{
-                      position: 'absolute',
-                      left: `${scaledLeft}px`,
-                      top: `${scaledTop}px`,
-                      width: `${scaledWidth}px`,
-                      height: `${scaledHeight}px`,
-                      objectFit: 'cover',
-                      borderRadius: '8px',
-                    }}
-                    onClick={() => setSelectedElementId(el.id)}
-                    className={`cursor-pointer ${selectedElementId === el.id ? 'ring-2 ring-orange-500' : ''}`}
-                  />
-                );
-              }
-
-              return null;
-            })}
-          </div>
-        </div>
+        {/* RIGHT PROPERTIES INSPECTOR */}
+        <aside className="w-72 bg-slate-900 border-l border-slate-800 flex flex-col flex-shrink-0 overflow-y-auto z-10 select-none">
+          <PropertiesPanel
+            activeObject={activeObject}
+            canvasWidth={project.width}
+            canvasHeight={project.height}
+            canvasBg={canvasBg}
+            onUpdateProps={(props) => canvasRef.current?.updateActiveObject(props)}
+            onAlign={(alignment) => canvasRef.current?.alignActiveObject(alignment)}
+            onDelete={() => canvasRef.current?.deleteActiveObject()}
+            onDuplicate={() => canvasRef.current?.duplicateActiveObject()}
+            onChangeCanvasBg={(color) => {
+              setCanvasBg(color);
+              canvasRef.current?.setBackgroundColor(color);
+            }}
+            onSelectPresetDimensions={handleSelectPresetDimensions}
+            brandKit={brandKit}
+          />
+        </aside>
       </div>
+
+      {/* EXPORT & PUBLISH MODAL */}
+      <ExportModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        projectTitle={project.title}
+        projectId={project.id}
+        onExportBlob={(fmt, q, m) => {
+          if (!canvasRef.current) throw new Error('Canvas not ready');
+          return canvasRef.current.exportBlob(fmt, q, m);
+        }}
+        onExportDataURL={(fmt, q, m) => {
+          if (!canvasRef.current) return '';
+          return canvasRef.current.exportDataURL(fmt, q, m);
+        }}
+      />
     </div>
   );
 }

@@ -103,6 +103,18 @@ export async function PATCH(
       updateData.brandKitId = body.brandKitId;
     }
 
+    if (typeof body.width === 'number' && body.width >= 100 && body.width <= 4000) {
+      updateData.width = body.width;
+    }
+
+    if (typeof body.height === 'number' && body.height >= 100 && body.height <= 4000) {
+      updateData.height = body.height;
+    }
+
+    if (typeof body.category === 'string' && body.category.trim()) {
+      updateData.category = body.category.trim();
+    }
+
     const updated = await prisma.designProject.update({
       where: { id },
       data: updateData,
