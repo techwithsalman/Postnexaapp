@@ -10,6 +10,7 @@ export interface FabricCanvasRef {
   addText: (preset?: 'heading' | 'subheading' | 'body' | 'eyebrow') => void;
   addShape: (type: 'rect' | 'circle' | 'triangle' | 'star' | 'line' | 'badge') => void;
   addImage: (url: string) => Promise<void>;
+  replaceActiveImage: (url: string) => Promise<void>;
   setBackgroundColor: (color: string) => void;
   setBackgroundImage: (url: string) => Promise<void>;
   updateActiveObject: (props: Record<string, any>) => void;
@@ -534,6 +535,47 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
             canvas.add(img);
             canvas.setActiveObject(img);
             canvas.renderAll();
+            resolve();
+          },
+          { crossOrigin: 'anonymous' }
+        );
+      });
+    },
+
+    // Replace Active Image on Canvas (e.g. after background removal)
+    replaceActiveImage: async (url: string) => {
+      const canvas = fabricRef.current;
+      if (!canvas || !url) return;
+      const active = canvas.getActiveObject() as any;
+      if (!active || active.type !== 'image') return;
+
+      const left = active.left;
+      const top = active.top;
+      const scaleX = active.scaleX;
+      const scaleY = active.scaleY;
+      const angle = active.angle;
+
+      return new Promise<void>((resolve, reject) => {
+        fabric.Image.fromURL(
+          url,
+          (img) => {
+            if (!img) {
+              reject(new Error('Failed to load replacement image.'));
+              return;
+            }
+            img.set({
+              left,
+              top,
+              scaleX,
+              scaleY,
+              angle,
+            });
+            customizeObjectControls(img);
+            canvas.remove(active);
+            canvas.add(img);
+            canvas.setActiveObject(img);
+            canvas.renderAll();
+            saveStateToHistory();
             resolve();
           },
           { crossOrigin: 'anonymous' }

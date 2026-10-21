@@ -19,6 +19,7 @@ import {
   Layers,
   Palette,
   Layout,
+  Sparkles,
 } from 'lucide-react';
 import { AVAILABLE_FONTS, SOCIAL_PRESETS, BrandKitDetail } from '@/lib/studio/fabric-types';
 
@@ -159,6 +160,17 @@ export default function PropertiesPanel({
           </button>
         </div>
       </div>
+
+      {/* Quick AI Smart Rewrite Banner for Text */}
+      {isText && (
+        <div className="p-2.5 rounded-xl bg-orange-500/10 border border-orange-500/30 flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-orange-400" />
+            <span className="text-xs font-bold text-orange-300">AI Smart Text Active</span>
+          </div>
+          <span className="text-[10px] text-orange-400 font-bold">Use AI Tab ➔</span>
+        </div>
+      )}
 
       {/* Alignment Tools */}
       <div className="space-y-1.5">

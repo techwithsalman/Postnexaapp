@@ -36,6 +36,7 @@ import {
 import { FabricCanvasRef } from '@/components/studio/FabricCanvas';
 import { LayerItem, BrandKitDetail, SOCIAL_PRESETS } from '@/lib/studio/fabric-types';
 import { StudioTemplateDefinition } from '@/lib/studio/templates-data';
+import { DesignConcept } from '@/lib/ai/studio-copilot-types';
 import ElementsPanel from '@/components/studio/panels/ElementsPanel';
 import TextPanel from '@/components/studio/panels/TextPanel';
 import UploadsPanel from '@/components/studio/panels/UploadsPanel';
@@ -43,6 +44,7 @@ import LayersPanel from '@/components/studio/panels/LayersPanel';
 import PropertiesPanel from '@/components/studio/panels/PropertiesPanel';
 import TemplatesPanel from '@/components/studio/panels/TemplatesPanel';
 import BrandKitPanel from '@/components/studio/panels/BrandKitPanel';
+import AiCopilotPanel from '@/components/studio/panels/AiCopilotPanel';
 import ExportModal from '@/components/studio/ExportModal';
 
 // Dynamically import FabricCanvas with SSR disabled for Next.js & Cloudflare Worker safety
@@ -82,7 +84,7 @@ export default function StudioEditorPage() {
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'dirty'>('saved');
 
   // Left Drawer navigation
-  const [activeTab, setActiveTab] = useState<'templates' | 'elements' | 'text' | 'uploads' | 'brand' | 'layers'>('templates');
+  const [activeTab, setActiveTab] = useState<'ai' | 'templates' | 'elements' | 'text' | 'uploads' | 'brand' | 'layers'>('ai');
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
 
   // Inspector & selection state
@@ -244,6 +246,17 @@ export default function StudioEditorPage() {
     }
   };
 
+  // Apply AI Generated Concept
+  const handleApplyConcept = async (concept: DesignConcept) => {
+    if (!confirm(`Apply "${concept.name}" concept? This will load the AI design onto your canvas.`)) return;
+
+    if (canvasRef.current && concept.canvasData) {
+      await canvasRef.current.loadFromJSON(concept.canvasData);
+      setCanvasBg(concept.canvasData.background || '#0F172A');
+      handleCanvasModified(concept.canvasData);
+    }
+  };
+
   // Apply Brand Kit
   const handleApplyBrandKit = () => {
     if (!brandKit || !canvasRef.current) return;
@@ -389,6 +402,7 @@ export default function StudioEditorPage() {
         {/* LEFT TOOL STRIP (Icon-based switcher) */}
         <aside className="w-16 bg-slate-900 border-r border-slate-800 flex flex-col items-center py-4 gap-2 flex-shrink-0 z-10 select-none">
           {[
+            { id: 'ai', label: 'AI Copilot', icon: Sparkles },
             { id: 'templates', label: 'Templates', icon: Layout },
             { id: 'elements', label: 'Shapes', icon: Square },
             { id: 'text', label: 'Text', icon: Type },
@@ -426,6 +440,18 @@ export default function StudioEditorPage() {
         {/* LEFT TOOL DRAWER (Expandable sub-panel) */}
         {isDrawerOpen && (
           <aside className="w-80 bg-slate-900/95 border-r border-slate-800 flex flex-col flex-shrink-0 overflow-y-auto z-10 shadow-xl transition-all">
+            {activeTab === 'ai' && (
+              <AiCopilotPanel
+                activeObject={activeObject}
+                onApplyConcept={handleApplyConcept}
+                onUpdateText={(newText) => canvasRef.current?.updateActiveObject({ text: newText })}
+                onReplaceImage={(newUrl) => canvasRef.current?.replaceActiveImage(newUrl)}
+                brandKit={brandKit}
+                currentPlatform={project.category}
+                canvasWidth={project.width}
+                canvasHeight={project.height}
+              />
+            )}
             {activeTab === 'templates' && <TemplatesPanel onApplyTemplate={handleApplyTemplate} />}
             {activeTab === 'elements' && (
               <ElementsPanel
