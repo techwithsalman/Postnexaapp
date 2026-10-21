@@ -20,6 +20,8 @@ import {
   ChevronRight,
   ShieldCheck,
   X,
+  Palette,
+  FileImage,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -39,7 +41,9 @@ interface SidebarProps {
 
 const navItems = [
   { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
-  { label: 'Create Post', href: '/create-post', icon: PlusCircle, badge: 'New' },
+  { label: 'Create Post', href: '/create-post', icon: PlusCircle },
+  { label: 'AI Content Studio', href: '/studio', icon: Palette, badge: 'New' },
+  { label: 'Media Library', href: '/media', icon: FileImage },
   { label: 'Bulk Upload', href: '/bulk-upload', icon: Layers },
   { label: 'Content Calendar', href: '/calendar', icon: Calendar },
   { label: 'Scheduled Posts', href: '/scheduled', icon: Clock },

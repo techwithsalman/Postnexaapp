@@ -1,0 +1,3 @@
+# Keep Prisma migration files byte-stable across OSes (checksums are sha256 of file bytes)
+prisma/migrations/**/*.sql text eol=lf
+prisma/init_neon_postgresql.sql text eol=lf

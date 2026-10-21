@@ -25,6 +25,7 @@ model User {
   createdPlanOverrides       PlanOverride[]       @relation("PlanOverrideAdmin")
   createdUsageCredits        UsageCredit[]        @relation("UsageCreditAdmin")
   createdPaymentTransactions PaymentTransaction[] @relation("PaymentTransactionAdmin")
+  designProjects             DesignProject[]
 }
 
 model Workspace {
@@ -53,6 +54,9 @@ model Workspace {
   instagramAutoDmExecutions InstagramAutoDmExecution[]
   facebookAutoDmRules       FacebookAutoDmRule[]
   facebookAutoDmExecutions  FacebookAutoDmExecution[]
+  brandKits                 BrandKit[]
+  designProjects            DesignProject[]
+  designTemplates           DesignTemplate[]
 }
 
 model Plan {
@@ -185,6 +189,7 @@ model MediaAsset {
   createdAt    DateTime      @default(now())
   workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   posts        ContentPost[]
+  exportedDesigns DesignProject[]
 }
 
 model ContentPost {
@@ -469,4 +474,82 @@ model FacebookAutoDmExecution {
   @@unique([ruleId, commentId])
   @@index([workspaceId])
 }
+
+model BrandKit {
+  id               String          @id @default(cuid())
+  workspaceId      String
+  name             String          @default("My Brand")
+  logoUrl          String?
+  logoMediaAssetId String?
+  primaryColor     String          @default("#F16A21") // PostNexa Brand Orange default
+  secondaryColor   String          @default("#1E293B") // Slate 800 default
+  accentColor      String          @default("#FFCE38") // Warm Yellow default
+  backgroundColor  String          @default("#FFFFFF")
+  fontHeading      String          @default("Inter")
+  fontBody         String          @default("Inter")
+  tagline          String?
+  website          String?
+  handlesJson      String?         // JSON: { "instagram": "@postnexa.online", "facebook": "Digital Vibes Hub" }
+  isDefault        Boolean         @default(true)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  workspace        Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  designProjects   DesignProject[]
+
+  @@index([workspaceId, isDefault])
+}
+
+model DesignProject {
+  id                   String          @id @default(cuid())
+  workspaceId          String
+  userId               String
+  title                String          @default("Untitled Design")
+  category             String          @default("INSTAGRAM_POST") // INSTAGRAM_POST, INSTAGRAM_STORY, FACEBOOK_POST, TIKTOK_COVER, YOUTUBE_THUMBNAIL, LINKEDIN_POST, PINTEREST_PIN, CUSTOM
+  width                Int             @default(1080)
+  height               Int             @default(1080)
+  canvasData           String          @db.Text // Full Fabric.js JSON state
+  thumbnailUrl         String?         // Low-res preview thumbnail in R2
+  exportedMediaAssetId String?         // Link to latest exported MediaAsset in R2
+  brandKitId           String?
+  templateId           String?
+  version              Int             @default(1)
+  isArchived           Boolean         @default(false)
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+
+  workspace            Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user                 User            @relation(fields: [userId], references: [id])
+  brandKit             BrandKit?       @relation(fields: [brandKitId], references: [id], onDelete: SetNull)
+  template             DesignTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  exportedMediaAsset   MediaAsset?     @relation(fields: [exportedMediaAssetId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, isArchived, updatedAt])
+  @@index([userId])
+}
+
+model DesignTemplate {
+  id             String          @id @default(cuid())
+  title          String
+  description    String?
+  category       String          // INSTAGRAM_POST, INSTAGRAM_STORY, FACEBOOK_POST, TIKTOK_COVER, YOUTUBE_THUMBNAIL, LINKEDIN_POST, PINTEREST_PIN
+  niche          String          @default("GENERAL") // E_COMMERCE, AGENCY, TECH, REAL_ESTATE, FOOD, FITNESS, QUOTES, GENERAL
+  width          Int             @default(1080)
+  height         Int             @default(1080)
+  canvasData     String          @db.Text // Blueprint JSON with placeholder tags
+  thumbnailUrl   String          // Static SVG / WebP preview
+  isSystem       Boolean         @default(true) // System templates vs user-created custom templates
+  workspaceId    String?         // null for system-wide templates; workspaceId for private templates
+  tags           String?         // Comma-separated search tags
+  sortOrder      Int             @default(0)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  workspace      Workspace?      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  designProjects DesignProject[]
+
+  @@index([category, niche, isSystem])
+  @@index([workspaceId])
+}
+
 

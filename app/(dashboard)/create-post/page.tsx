@@ -638,6 +638,29 @@ export default function CreatePostPage() {
       return;
     }
 
+    const fromStudio = params.get('fromStudio') === 'true';
+    const mediaIdParam = params.get('mediaId');
+
+    if (fromStudio || mediaIdParam) {
+      try {
+        const stored = window.sessionStorage.getItem(COMPOSER_DRAFT_KEY);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (parsed.mediaFile) {
+            setMediaFile(parsed.mediaFile);
+          }
+          if (parsed.masterCaption) {
+            setMasterCaption(parsed.masterCaption);
+          }
+          hasStoredComposerRef.current = true;
+          setComposerHydrated(true);
+          return;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     // New Post flow: always start blank and clear any stale storage
     resetComposerToBlank();
     setComposerHydrated(true);
