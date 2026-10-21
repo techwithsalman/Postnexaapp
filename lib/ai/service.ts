@@ -233,7 +233,7 @@ export async function executeAiCaptionGeneration(
     rawOutput = await callOpenAiApi(systemPrompt, userPrompt, config.apiKey, config.model);
   }
 
-  const variations = parseAndValidateAiResponse(rawOutput, input.platform);
+  const variations = parseAndValidateAiResponse(rawOutput, input.platform, input.targetLength);
 
   return {
     variations,

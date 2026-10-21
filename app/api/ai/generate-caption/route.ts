@@ -9,6 +9,7 @@ import {
   AiLanguage,
   AiServiceError,
   GenerateCaptionsInput,
+  CaptionLengthType,
 } from '@/lib/ai/types';
 import {
   executeAiCaptionGeneration,
@@ -148,7 +149,14 @@ export async function POST(req: NextRequest) {
       includeCallToAction,
       hashtagCount,
       idempotencyKey: providedKey,
+      targetLength,
     } = body;
+
+    const validLengths = ['SHORT', 'MEDIUM', 'LONG'];
+    const normalizedTargetLength: CaptionLengthType | undefined =
+      typeof targetLength === 'string' && validLengths.includes(targetLength.toUpperCase())
+        ? (targetLength.toUpperCase() as CaptionLengthType)
+        : undefined;
 
     if (!topic || typeof topic !== 'string' || topic.trim().length < 2) {
       return NextResponse.json(
@@ -225,6 +233,7 @@ export async function POST(req: NextRequest) {
       includeCallToAction: includeCallToAction !== false,
       hashtagCount: typeof hashtagCount === 'number' ? Math.min(Math.max(hashtagCount, 1), 30) : undefined,
       idempotencyKey,
+      targetLength: normalizedTargetLength,
     };
 
     let aiResult;

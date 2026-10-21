@@ -104,6 +104,7 @@ export function AiCaptionModal({
   const [variations, setVariations] = useState<CaptionVariation[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [insertChoiceId, setInsertChoiceId] = useState<string | null>(null);
+  const [regeneratingIndex, setRegeneratingIndex] = useState<number | null>(null);
 
   // Sync initial platform when opened
   useEffect(() => {
@@ -214,6 +215,76 @@ export function AiCaptionModal({
       setErrorMessage(err?.message || 'Network error occurred while connecting to AI service.');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleRegenerateVariation = async (variation: CaptionVariation, index: number) => {
+    if (!topic.trim()) {
+      setErrorMessage('Please enter a topic or concept for your post.');
+      return;
+    }
+
+    setRegeneratingIndex(index);
+    setErrorMessage(null);
+    setErrorCode(null);
+
+    const lengthTiers: ('SHORT' | 'MEDIUM' | 'LONG')[] = ['SHORT', 'MEDIUM', 'LONG'];
+    const targetLength = variation.lengthType || lengthTiers[index] || 'MEDIUM';
+    const idempotencyKey = `regen_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    try {
+      const res = await fetch('/api/ai/generate-caption', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          topic: topic.trim(),
+          description: description.trim() || undefined,
+          platform,
+          tone,
+          language,
+          includeEmojis,
+          includeCallToAction,
+          hashtagCount,
+          idempotencyKey,
+          targetLength,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        setErrorMessage(data?.error || `Regeneration failed (HTTP ${res.status})`);
+        setErrorCode(data?.code || 'REGENERATION_ERROR');
+        return;
+      }
+
+      if (data.variations && Array.isArray(data.variations) && data.variations.length > 0) {
+        const newVariation = data.variations[0];
+        setVariations((prev) => {
+          const next = [...prev];
+          next[index] = newVariation;
+          return next;
+        });
+
+        if (typeof data.creditsRemaining === 'number') {
+          setCreditsRemaining(data.creditsRemaining);
+        }
+        if (typeof data.dailyRemaining === 'number') {
+          setDailyQuota({
+            limit: data.dailyLimit || 20,
+            remaining: data.dailyRemaining,
+            used: (data.dailyLimit || 20) - data.dailyRemaining,
+          });
+        }
+      } else {
+        setErrorMessage('Received unexpected format while regenerating caption.');
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Network error occurred while regenerating variation.');
+    } finally {
+      setRegeneratingIndex(null);
     }
   };
 
@@ -644,24 +715,53 @@ export function AiCaptionModal({
                     const isOverLimit = v.characterCount > currentPlatformLimit;
                     const isCopied = copiedId === v.id;
                     const isSelectingInsertMode = insertChoiceId === v.id;
+                    const isRegeneratingThis = regeneratingIndex === index;
+                    const lengthType = v.lengthType || (index === 0 ? 'SHORT' : index === 1 ? 'MEDIUM' : 'LONG');
 
                     return (
                       <div
                         key={v.id || index}
-                        className="p-4 rounded-2xl bg-white border border-slate-200/90 shadow-xs hover:border-orange-200 hover:shadow-sm transition-all space-y-3"
+                        className={`p-4 rounded-2xl bg-white border border-slate-200/90 shadow-xs hover:border-orange-200 hover:shadow-sm transition-all space-y-3 relative overflow-hidden ${
+                          isRegeneratingThis ? 'ring-2 ring-orange-300' : ''
+                        }`}
                       >
+                        {/* Regenerating Overlay */}
+                        {isRegeneratingThis && (
+                          <div className="absolute inset-0 z-20 bg-white/80 backdrop-blur-xs rounded-2xl flex items-center justify-center gap-2.5">
+                            <RefreshCw className="w-5 h-5 text-[#F16A21] animate-spin" />
+                            <span className="text-xs font-bold text-slate-800">
+                              Regenerating {lengthType} variation...
+                            </span>
+                          </div>
+                        )}
+
                         {/* Variation Header */}
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 bg-slate-100 px-2.5 py-0.5 rounded-md">
-                            Option {index + 1}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 bg-slate-100 px-2.5 py-0.5 rounded-md">
+                              Option {index + 1}
+                            </span>
+                            {/* SHORT / MEDIUM / LONG Badge */}
+                            <span
+                              className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md border ${
+                                lengthType === 'SHORT'
+                                  ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                  : lengthType === 'MEDIUM'
+                                  ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}
+                            >
+                              {lengthType}
+                            </span>
+                          </div>
                           <div className="flex items-center gap-2">
                             <span
                               className={`text-[11px] font-bold ${
                                 isOverLimit ? 'text-red-600' : 'text-slate-500'
                               }`}
+                              title={`${v.characterCount} characters in caption`}
                             >
-                              {v.characterCount} / {currentPlatformLimit} chars
+                              {v.characterCount} chars {currentPlatformLimit < 10000 ? `/ ${currentPlatformLimit}` : ''}
                             </span>
                           </div>
                         </div>
@@ -701,24 +801,42 @@ export function AiCaptionModal({
                         )}
 
                         {/* Action Buttons */}
-                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(v)}
-                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
-                          >
-                            {isCopied ? (
-                              <>
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                <span className="text-emerald-700 font-bold">Copied!</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5 text-slate-500" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
+                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(v)}
+                              disabled={isRegeneratingThis}
+                              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors disabled:opacity-50"
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  <span className="text-emerald-700 font-bold">Copied!</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5 text-slate-500" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleRegenerateVariation(v, index)}
+                              disabled={isLoading || regeneratingIndex !== null}
+                              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-orange-50 hover:border-orange-200 text-slate-700 hover:text-[#F16A21] text-xs font-semibold transition-colors disabled:opacity-50"
+                              title={`Regenerate ${lengthType} variation`}
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${
+                                  isRegeneratingThis ? 'animate-spin text-[#F16A21]' : 'text-slate-500'
+                                }`}
+                              />
+                              <span>{isRegeneratingThis ? 'Regenerating...' : 'Regenerate'}</span>
+                            </button>
+                          </div>
 
                           {/* Insert / Overwrite Popover */}
                           {isSelectingInsertMode ? (
@@ -752,7 +870,8 @@ export function AiCaptionModal({
                             <button
                               type="button"
                               onClick={() => triggerInsert(v)}
-                              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F16A21] hover:bg-[#e05d16] text-white text-xs font-bold shadow-xs hover:shadow-sm transition-all"
+                              disabled={isRegeneratingThis}
+                              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F16A21] hover:bg-[#e05d16] text-white text-xs font-bold shadow-xs hover:shadow-sm transition-all disabled:opacity-50"
                             >
                               <span>Use in Post</span>
                               <ArrowRight className="w-3.5 h-3.5" />
@@ -772,7 +891,7 @@ export function AiCaptionModal({
         <div className="px-6 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-xs text-slate-500 shrink-0">
           <div className="flex items-center gap-2">
             <Info className="w-4 h-4 text-slate-400" />
-            <span>AI generates 3 distinct angles: Engaging, Concise, and Action-focused.</span>
+            <span>AI generates 3 distinct lengths: SHORT (50–150 chars), MEDIUM (150–400 chars), and LONG (400–900 chars).</span>
           </div>
           <button
             type="button"

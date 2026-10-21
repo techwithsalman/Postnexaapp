@@ -34,6 +34,8 @@ export const PLATFORM_LIMITS: Record<AiPlatform, { captionMax: number; recommend
   PINTEREST: { captionMax: 500, recommendedHashtags: 6 },
 };
 
+export type CaptionLengthType = 'SHORT' | 'MEDIUM' | 'LONG';
+
 export interface GenerateCaptionsInput {
   topic: string;
   description?: string;
@@ -44,6 +46,7 @@ export interface GenerateCaptionsInput {
   includeCallToAction?: boolean;
   hashtagCount?: number;
   idempotencyKey?: string;
+  targetLength?: CaptionLengthType;
 }
 
 export interface CaptionVariation {
@@ -52,6 +55,7 @@ export interface CaptionVariation {
   caption: string;
   hashtags: string[];
   characterCount: number;
+  lengthType?: CaptionLengthType;
   callToAction?: string;
 }
 

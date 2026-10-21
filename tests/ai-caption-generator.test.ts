@@ -7,8 +7,9 @@ import {
   AiLanguage,
   AiServiceError,
   GenerateCaptionsInput,
+  CaptionLengthType,
 } from '../lib/ai/types';
-import { buildCaptionPrompt } from '../lib/ai/prompts';
+import { buildCaptionPrompt, getLengthConstraints } from '../lib/ai/prompts';
 import { parseAndValidateAiResponse } from '../lib/ai/validator';
 import { resolveAiProvider, callGeminiApi, callOpenAiApi, DEFAULT_GEMINI_MODEL } from '../lib/ai/service';
 import {
@@ -76,6 +77,94 @@ describe('AI Caption & Hashtag Generator Suite', () => {
       assert.strictEqual(PLATFORM_LIMITS.X.captionMax, 280);
       assert.strictEqual(PLATFORM_LIMITS.INSTAGRAM.captionMax, 2200);
       assert.strictEqual(PLATFORM_LIMITS.TIKTOK.captionMax, 4000);
+    });
+
+    it('getLengthConstraints returns accurate SHORT (50-150), MEDIUM (150-400), LONG (400-900) character tiers for standard platforms', () => {
+      const standardPlatforms: AiPlatform[] = ['INSTAGRAM', 'TIKTOK', 'FACEBOOK', 'LINKEDIN', 'YOUTUBE'];
+      for (const p of standardPlatforms) {
+        const shortTier = getLengthConstraints(p, 'SHORT');
+        const mediumTier = getLengthConstraints(p, 'MEDIUM');
+        const longTier = getLengthConstraints(p, 'LONG');
+
+        assert.strictEqual(shortTier.min, 50);
+        assert.strictEqual(shortTier.max, 150);
+        assert.ok(shortTier.description.includes('50–150 characters'));
+
+        assert.strictEqual(mediumTier.min, 150);
+        assert.strictEqual(mediumTier.max, 400);
+        assert.ok(mediumTier.description.includes('150–400 characters'));
+
+        assert.strictEqual(longTier.min, 400);
+        assert.strictEqual(longTier.max, 900);
+        assert.ok(longTier.description.includes('400–900 characters'));
+      }
+    });
+
+    it('getLengthConstraints adapts character tiers for X (Twitter) under 280 total character cap', () => {
+      const shortTier = getLengthConstraints('X', 'SHORT');
+      const mediumTier = getLengthConstraints('X', 'MEDIUM');
+      const longTier = getLengthConstraints('X', 'LONG');
+
+      assert.strictEqual(shortTier.min, 50);
+      assert.strictEqual(shortTier.max, 120);
+
+      assert.strictEqual(mediumTier.min, 120);
+      assert.strictEqual(mediumTier.max, 190);
+
+      assert.strictEqual(longTier.min, 190);
+      assert.strictEqual(longTier.max, 240);
+      assert.ok(longTier.description.includes('under 280 characters total'));
+    });
+
+    it('getLengthConstraints adapts character tiers for Pinterest under 500 total character cap', () => {
+      const shortTier = getLengthConstraints('PINTEREST', 'SHORT');
+      const mediumTier = getLengthConstraints('PINTEREST', 'MEDIUM');
+      const longTier = getLengthConstraints('PINTEREST', 'LONG');
+
+      assert.strictEqual(shortTier.min, 50);
+      assert.strictEqual(shortTier.max, 150);
+
+      assert.strictEqual(mediumTier.min, 150);
+      assert.strictEqual(mediumTier.max, 300);
+
+      assert.strictEqual(longTier.min, 300);
+      assert.strictEqual(longTier.max, 450);
+      assert.ok(longTier.description.includes('under 500 characters total'));
+    });
+
+    it('buildCaptionPrompt requests 3 distinct length tiers (SHORT, MEDIUM, LONG) when targetLength is not specified', () => {
+      const input: GenerateCaptionsInput = {
+        topic: 'Summer sale launch',
+        platform: 'INSTAGRAM',
+        tone: 'SALES',
+        language: 'ENGLISH',
+      };
+
+      const { systemPrompt, userPrompt } = buildCaptionPrompt(input);
+      assert.ok(systemPrompt.includes('Option 1 (SHORT):'));
+      assert.ok(systemPrompt.includes('Option 2 (MEDIUM):'));
+      assert.ok(systemPrompt.includes('Option 3 (LONG):'));
+      assert.ok(systemPrompt.includes('Keep hashtags completely separate from the caption'));
+      assert.ok(userPrompt.includes('Generate 3 social media caption variations'));
+      assert.ok(userPrompt.includes('Required Length Tiers: Option 1 (SHORT), Option 2 (MEDIUM), Option 3 (LONG)'));
+    });
+
+    it('buildCaptionPrompt configures single-variation regeneration when targetLength is specified', () => {
+      const input: GenerateCaptionsInput = {
+        topic: 'AI product release',
+        platform: 'X',
+        tone: 'VIRAL',
+        language: 'ENGLISH',
+        targetLength: 'SHORT',
+      };
+
+      const { systemPrompt, userPrompt } = buildCaptionPrompt(input);
+      assert.ok(systemPrompt.includes('exactly 1 high-performing caption variation tailored specifically to the requested length'));
+      assert.ok(systemPrompt.includes('SHORT (50–120 characters, excluding hashtags)'));
+      assert.ok(!systemPrompt.includes('Option 2 (MEDIUM):'));
+      assert.ok(userPrompt.includes('Generate 1 social media caption variation'));
+      assert.ok(userPrompt.includes('Required Length Tier: SHORT'));
+      assert.ok(userPrompt.includes('"lengthType": "SHORT"'));
     });
   });
 
@@ -177,6 +266,77 @@ describe('AI Caption & Hashtag Generator Suite', () => {
           return true;
         }
       );
+    });
+
+    it('assigns lengthType SHORT, MEDIUM, LONG to parsed variations and strips trailing hashtags from caption text', () => {
+      const mockRaw = JSON.stringify({
+        variations: [
+          {
+            headline: 'Short hook',
+            caption: 'Exciting news today! We are launching something revolutionary. #startup #launch',
+            hashtags: ['#innovation'],
+          },
+          {
+            headline: 'Medium hook',
+            caption: 'Here is a longer explanation of how our product can save you up to 10 hours a week.\n#productivity #growth',
+            hashtags: ['#saas'],
+          },
+          {
+            headline: 'Long hook',
+            caption: 'Every great journey starts with a bold first step. Today we are proud to introduce PostNexa.\n\n#marketing',
+            hashtags: ['#ai'],
+          },
+        ],
+      });
+
+      const result = parseAndValidateAiResponse(mockRaw, 'LINKEDIN');
+      assert.strictEqual(result.length, 3);
+
+      // Verify length types assigned positionally
+      assert.strictEqual(result[0].lengthType, 'SHORT');
+      assert.strictEqual(result[1].lengthType, 'MEDIUM');
+      assert.strictEqual(result[2].lengthType, 'LONG');
+
+      // Verify trailing hashtags were stripped from caption text and moved into hashtags array
+      assert.ok(!result[0].caption.includes('#startup'));
+      assert.ok(!result[0].caption.includes('#launch'));
+      assert.ok(result[0].hashtags.includes('#startup'));
+      assert.ok(result[0].hashtags.includes('#launch'));
+      assert.ok(result[0].hashtags.includes('#innovation'));
+
+      // Character count reflects clean caption text
+      assert.strictEqual(result[0].characterCount, result[0].caption.length);
+    });
+
+    it('preserves explicit lengthType returned by model when present', () => {
+      const mockRaw = JSON.stringify({
+        variations: [
+          {
+            lengthType: 'LONG',
+            caption: 'A deep story variation returned first by model.',
+            hashtags: ['#story'],
+          },
+        ],
+      });
+
+      const result = parseAndValidateAiResponse(mockRaw, 'INSTAGRAM');
+      assert.strictEqual(result.length, 1);
+      assert.strictEqual(result[0].lengthType, 'LONG');
+    });
+
+    it('assigns targetLength to single regenerated variation', () => {
+      const mockRaw = JSON.stringify({
+        variations: [
+          {
+            caption: 'Punchy single variation regenerated on demand.',
+            hashtags: ['#quick'],
+          },
+        ],
+      });
+
+      const result = parseAndValidateAiResponse(mockRaw, 'X', 'SHORT');
+      assert.strictEqual(result.length, 1);
+      assert.strictEqual(result[0].lengthType, 'SHORT');
     });
   });
 

@@ -1,8 +1,9 @@
-import { AiPlatform, CaptionVariation, PLATFORM_LIMITS, AiServiceError } from './types';
+import { AiPlatform, CaptionLengthType, CaptionVariation, PLATFORM_LIMITS, AiServiceError } from './types';
 
 export function parseAndValidateAiResponse(
   rawText: string,
-  platform: AiPlatform
+  platform: AiPlatform,
+  targetLength?: CaptionLengthType
 ): CaptionVariation[] {
   if (!rawText || typeof rawText !== 'string') {
     throw new AiServiceError('Empty response received from AI provider.', 'AI_EMPTY_RESPONSE', 502);
@@ -64,6 +65,7 @@ export function parseAndValidateAiResponse(
   }
 
   const limits = PLATFORM_LIMITS[platform] || { captionMax: 2200, recommendedHashtags: 10 };
+  const lengthTiers: CaptionLengthType[] = ['SHORT', 'MEDIUM', 'LONG'];
 
   const validatedVariations: CaptionVariation[] = rawVariations.slice(0, 3).map((item: any, idx: number) => {
     let caption = typeof item.caption === 'string' ? item.caption.trim() : '';
@@ -84,6 +86,26 @@ export function parseAndValidateAiResponse(
         .filter((tag: string) => tag.length > 1);
       // Deduplicate
       hashtags = Array.from(new Set(hashtags));
+    }
+
+    // Keep hashtags separate from caption: strip trailing hashtags if included inside caption text
+    const trailingHashtagRegex = /(?:\r?\n|\s)+(?:#[\w\u0600-\u06FF]+\s*)+$/;
+    const trailingMatch = caption.match(trailingHashtagRegex);
+    if (trailingMatch) {
+      const inlineTags = trailingMatch[0].match(/#[\w\u0600-\u06FF]+/g) || [];
+      for (const t of inlineTags) {
+        if (!hashtags.includes(t)) hashtags.push(t);
+      }
+      caption = caption.replace(trailingHashtagRegex, '').trim();
+    }
+
+    // Determine lengthType: Honor model return or fallback to positional tier or targetLength
+    let lengthType: CaptionLengthType = targetLength || lengthTiers[idx] || 'MEDIUM';
+    if (typeof item.lengthType === 'string') {
+      const upper = item.lengthType.toUpperCase();
+      if (upper === 'SHORT' || upper === 'MEDIUM' || upper === 'LONG') {
+        lengthType = upper as CaptionLengthType;
+      }
     }
 
     // Platform constraint enforcement
@@ -114,6 +136,7 @@ export function parseAndValidateAiResponse(
       caption,
       hashtags,
       characterCount: caption.length,
+      lengthType,
       callToAction: callToAction || undefined,
     };
   });
