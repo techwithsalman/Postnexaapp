@@ -64,3 +64,232 @@ export function dataURLtoBlob(dataUrl: string): Blob {
   }
   return new Blob([u8arr], { type: mime });
 }
+
+/**
+ * Format bytes to readable string (e.g. 1.2 MB)
+ */
+export function formatBytes(bytes: number, decimals: number = 1): string {
+  if (bytes === 0) return '0 B';
+  const k = 1024;
+  const dm = decimals < 0 ? 0 : decimals;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+}
+
+/**
+ * Pure JSON-level smart resizing that scales layout objects proportionally
+ * without distorting text or causing clipping across different social media aspect ratios.
+ */
+export function smartResizeCanvasJSON(
+  canvasData: any,
+  fromWidth: number,
+  fromHeight: number,
+  toWidth: number,
+  toHeight: number
+): any {
+  if (!canvasData || typeof canvasData !== 'object') return canvasData;
+  if (!fromWidth || !fromHeight || !toWidth || !toHeight) return canvasData;
+  if (fromWidth === toWidth && fromHeight === toHeight) return canvasData;
+
+  const scaleX = toWidth / fromWidth;
+  const scaleY = toHeight / fromHeight;
+  const uniformScale = Math.min(scaleX, scaleY);
+
+  const cloned = JSON.parse(JSON.stringify(canvasData));
+  const objects = Array.isArray(cloned.objects) ? cloned.objects : [];
+
+  cloned.objects = objects.map((obj: any, index: number) => {
+    if (!obj || typeof obj !== 'object') return obj;
+
+    const isBackground =
+      obj.id === 'background-canvas' ||
+      obj.role === 'background' ||
+      (index === 0 &&
+        obj.type === 'rect' &&
+        (obj.left === 0 || obj.left === undefined) &&
+        (obj.top === 0 || obj.top === undefined) &&
+        Math.abs((obj.width || 0) * (obj.scaleX || 1) - fromWidth) < 10 &&
+        Math.abs((obj.height || 0) * (obj.scaleY || 1) - fromHeight) < 10);
+
+    if (isBackground) {
+      return {
+        ...obj,
+        left: 0,
+        top: 0,
+        width: toWidth,
+        height: toHeight,
+        scaleX: 1,
+        scaleY: 1,
+      };
+    }
+
+    const currentLeft = typeof obj.left === 'number' ? obj.left : 0;
+    const currentTop = typeof obj.top === 'number' ? obj.top : 0;
+    const newLeft = Math.round(currentLeft * scaleX);
+    const newTop = Math.round(currentTop * scaleY);
+
+    if (obj.type === 'textbox' || obj.type === 'text') {
+      const origFontSize = typeof obj.fontSize === 'number' ? obj.fontSize : 24;
+      const origWidth = typeof obj.width === 'number' ? obj.width : 200;
+      const newFontSize = Math.max(12, Math.round(origFontSize * uniformScale));
+      const newWidth = Math.max(80, Math.round(origWidth * scaleX));
+
+      return {
+        ...obj,
+        left: newLeft,
+        top: newTop,
+        fontSize: newFontSize,
+        width: newWidth,
+        scaleX: 1,
+        scaleY: 1,
+      };
+    }
+
+    if (obj.type === 'rect') {
+      const origW = typeof obj.width === 'number' ? obj.width : 100;
+      const origH = typeof obj.height === 'number' ? obj.height : 100;
+      const newW = Math.round(origW * scaleX);
+      const newH = Math.round(origH * scaleY);
+      const rx = typeof obj.rx === 'number' ? Math.round(obj.rx * uniformScale) : undefined;
+      const ry = typeof obj.ry === 'number' ? Math.round(obj.ry * uniformScale) : undefined;
+
+      return {
+        ...obj,
+        left: newLeft,
+        top: newTop,
+        width: newW,
+        height: newH,
+        ...(rx !== undefined ? { rx, ry } : {}),
+      };
+    }
+
+    if (obj.type === 'circle') {
+      const origRadius = typeof obj.radius === 'number' ? obj.radius : 50;
+      const newRadius = Math.round(origRadius * uniformScale);
+      return {
+        ...obj,
+        left: newLeft,
+        top: newTop,
+        radius: newRadius,
+      };
+    }
+
+    // Default for images, polygons, paths, groups
+    const curScaleX = typeof obj.scaleX === 'number' ? obj.scaleX : 1;
+    const curScaleY = typeof obj.scaleY === 'number' ? obj.scaleY : 1;
+
+    return {
+      ...obj,
+      left: newLeft,
+      top: newTop,
+      scaleX: Number((curScaleX * uniformScale).toFixed(4)),
+      scaleY: Number((curScaleY * uniformScale).toFixed(4)),
+    };
+  });
+
+  return cloned;
+}
+
+/**
+ * Live Fabric.js Canvas Object Resizing Engine.
+ * Modifies and repositions objects on the active artboard with full coordinate sync.
+ */
+export function smartResizeCanvasObjects(
+  canvas: any,
+  fromWidth: number,
+  fromHeight: number,
+  toWidth: number,
+  toHeight: number
+): void {
+  if (!canvas || !fromWidth || !fromHeight || !toWidth || !toHeight) return;
+  if (fromWidth === toWidth && fromHeight === toHeight) return;
+
+  const scaleX = toWidth / fromWidth;
+  const scaleY = toHeight / fromHeight;
+  const uniformScale = Math.min(scaleX, scaleY);
+
+  if (typeof canvas.setWidth === 'function') canvas.setWidth(toWidth);
+  if (typeof canvas.setHeight === 'function') canvas.setHeight(toHeight);
+
+  const objects = typeof canvas.getObjects === 'function' ? canvas.getObjects() : [];
+  objects.forEach((obj: any, index: number) => {
+    const isBackground =
+      obj.id === 'background-canvas' ||
+      obj.role === 'background' ||
+      (index === 0 &&
+        obj.type === 'rect' &&
+        (obj.left === 0 || obj.left === undefined) &&
+        (obj.top === 0 || obj.top === undefined) &&
+        Math.abs((obj.width || 0) * (obj.scaleX || 1) - fromWidth) < 10 &&
+        Math.abs((obj.height || 0) * (obj.scaleY || 1) - fromHeight) < 10);
+
+    if (isBackground) {
+      obj.set({
+        left: 0,
+        top: 0,
+        width: toWidth,
+        height: toHeight,
+        scaleX: 1,
+        scaleY: 1,
+      });
+      obj.setCoords();
+      return;
+    }
+
+    const currentLeft = typeof obj.left === 'number' ? obj.left : 0;
+    const currentTop = typeof obj.top === 'number' ? obj.top : 0;
+    const newLeft = Math.round(currentLeft * scaleX);
+    const newTop = Math.round(currentTop * scaleY);
+
+    if (obj.type === 'textbox' || obj.type === 'text') {
+      const origFontSize = typeof obj.fontSize === 'number' ? obj.fontSize : 24;
+      const origWidth = typeof obj.width === 'number' ? obj.width : 200;
+      const newFontSize = Math.max(12, Math.round(origFontSize * uniformScale));
+      const newWidth = Math.max(80, Math.round(origWidth * scaleX));
+
+      obj.set({
+        left: newLeft,
+        top: newTop,
+        fontSize: newFontSize,
+        width: newWidth,
+        scaleX: 1,
+        scaleY: 1,
+      });
+    } else if (obj.type === 'rect') {
+      const origW = typeof obj.width === 'number' ? obj.width : 100;
+      const origH = typeof obj.height === 'number' ? obj.height : 100;
+      const newW = Math.round(origW * scaleX);
+      const newH = Math.round(origH * scaleY);
+
+      obj.set({
+        left: newLeft,
+        top: newTop,
+        width: newW,
+        height: newH,
+      });
+      if (typeof obj.rx === 'number') obj.set('rx', Math.round(obj.rx * uniformScale));
+      if (typeof obj.ry === 'number') obj.set('ry', Math.round(obj.ry * uniformScale));
+    } else if (obj.type === 'circle') {
+      const origRadius = typeof obj.radius === 'number' ? obj.radius : 50;
+      obj.set({
+        left: newLeft,
+        top: newTop,
+        radius: Math.round(origRadius * uniformScale),
+      });
+    } else {
+      const curScaleX = typeof obj.scaleX === 'number' ? obj.scaleX : 1;
+      const curScaleY = typeof obj.scaleY === 'number' ? obj.scaleY : 1;
+      obj.set({
+        left: newLeft,
+        top: newTop,
+        scaleX: Number((curScaleX * uniformScale).toFixed(4)),
+        scaleY: Number((curScaleY * uniformScale).toFixed(4)),
+      });
+    }
+
+    obj.setCoords();
+  });
+
+  if (typeof canvas.renderAll === 'function') canvas.renderAll();
+}

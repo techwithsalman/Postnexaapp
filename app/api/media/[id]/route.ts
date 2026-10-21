@@ -1,10 +1,62 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
-import { getR2Client, getR2Bucket, getR2BucketName } from '@/lib/storage/r2';
+import { getR2Client, getR2Bucket, getR2BucketName, resolveMediaAccessUrl } from '@/lib/storage/r2';
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 
 export const dynamic = 'force-dynamic';
+
+export async function GET(
+  req: NextRequest,
+  { params }: { params: { id: string } }
+) {
+  try {
+    const session = await getSession();
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const { id } = params;
+    if (!id) {
+      return NextResponse.json({ error: 'Missing media asset ID' }, { status: 400 });
+    }
+
+    const asset = await prisma.mediaAsset.findFirst({
+      where: {
+        id,
+        workspaceId: session.workspaceId,
+      },
+    });
+
+    if (!asset) {
+      return NextResponse.json({ error: 'Media asset not found' }, { status: 404 });
+    }
+
+    let playbackUrl = asset.url;
+    if (playbackUrl) {
+      playbackUrl = await resolveMediaAccessUrl(playbackUrl, session.workspaceId);
+    }
+    let thumbnailUrl = asset.thumbnailUrl;
+    if (thumbnailUrl) {
+      thumbnailUrl = await resolveMediaAccessUrl(thumbnailUrl, session.workspaceId);
+    }
+
+    return NextResponse.json({
+      success: true,
+      media: {
+        ...asset,
+        url: playbackUrl,
+        thumbnailUrl: thumbnailUrl || playbackUrl,
+      },
+    });
+  } catch (error: any) {
+    console.error('[Media API GET Error]', error);
+    return NextResponse.json(
+      { error: error?.message || 'Failed to retrieve media asset' },
+      { status: 500 }
+    );
+  }
+}
 
 export async function DELETE(
   req: NextRequest,

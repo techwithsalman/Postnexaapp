@@ -643,14 +643,29 @@ export default function CreatePostPage() {
 
     if (fromStudio || mediaIdParam) {
       try {
-        const stored = window.sessionStorage.getItem(COMPOSER_DRAFT_KEY);
+        const stored = window.sessionStorage.getItem(COMPOSER_DRAFT_KEY) || window.localStorage.getItem(COMPOSER_DRAFT_KEY);
         if (stored) {
           const parsed = JSON.parse(stored);
+          if (parsed.selectedAccountIds && Array.isArray(parsed.selectedAccountIds)) {
+            setSelectedAccountIds(parsed.selectedAccountIds);
+          }
           if (parsed.mediaFile) {
             setMediaFile(parsed.mediaFile);
           }
           if (parsed.masterCaption) {
             setMasterCaption(parsed.masterCaption);
+          }
+          if (parsed.platformSettings) {
+            setPlatformSettings(parsed.platformSettings);
+          }
+          if (parsed.scheduledDate) {
+            setScheduledDate(parsed.scheduledDate);
+          }
+          if (parsed.scheduledTime) {
+            setScheduledTime(parsed.scheduledTime);
+          }
+          if (parsed.timezone) {
+            setTimezone(parsed.timezone);
           }
           hasStoredComposerRef.current = true;
           setComposerHydrated(true);
@@ -658,6 +673,30 @@ export default function CreatePostPage() {
         }
       } catch {
         // ignore
+      }
+
+      if (mediaIdParam) {
+        fetch(`/api/media/${mediaIdParam}`)
+          .then((res) => res.json())
+          .then((data) => {
+            if (data.success && data.media) {
+              setMediaFile({
+                id: data.media.id,
+                url: data.media.url,
+                thumbnailUrl: data.media.thumbnailUrl || data.media.url,
+                name: data.media.originalName || data.media.filename,
+                size: data.media.size || 0,
+                mimeType: data.media.mimeType || 'image/png',
+              });
+            }
+          })
+          .catch((err) => {
+            console.warn('Failed to hydrate media asset from URL param:', err);
+          })
+          .finally(() => {
+            setComposerHydrated(true);
+          });
+        return;
       }
     }
 
@@ -1074,11 +1113,32 @@ export default function CreatePostPage() {
       : scheduledTime,
   });
 
-  const validateYouTubeMedia = () => {
-    const hasYouTube = accounts.filter((a) => selectedAccountIds.includes(a.id)).some((acc) => acc.platform === 'YOUTUBE');
-    if (hasYouTube && !mediaFile) {
-      return 'Media is required for YouTube upload. Please attach a video.';
+  const validatePlatformMedia = () => {
+    const selectedPlatforms = accounts
+      .filter((a) => selectedAccountIds.includes(a.id))
+      .map((a) => a.platform);
+
+    const hasYouTube = selectedPlatforms.includes('YOUTUBE');
+    const hasTikTok = selectedPlatforms.includes('TIKTOK');
+
+    if (hasYouTube) {
+      if (!mediaFile) {
+        return 'Media is required for YouTube upload. Please attach a video.';
+      }
+      if (mediaFile.mimeType && !mediaFile.mimeType.startsWith('video/')) {
+        return 'YouTube only supports video uploads. The attached media is an image. You can use this design as a video thumbnail, or deselect YouTube to publish directly to Instagram, Facebook, LinkedIn, Pinterest, or X.';
+      }
     }
+
+    if (hasTikTok) {
+      if (!mediaFile) {
+        return 'Media is required for TikTok publishing. Please attach a video.';
+      }
+      if (mediaFile.mimeType && !mediaFile.mimeType.startsWith('video/')) {
+        return 'TikTok is a video-first platform and requires a video file. Exported image designs are ideal as video covers. Please attach a video or deselect TikTok to publish directly to Instagram, Facebook, LinkedIn, Pinterest, or X.';
+      }
+    }
+
     return null;
   };
 
@@ -1086,9 +1146,9 @@ export default function CreatePostPage() {
     setErrorMessage('');
     setScheduleError('');
     
-    const ytError = validateYouTubeMedia();
-    if (ytError) {
-      setScheduleError(ytError);
+    const mediaErr = validatePlatformMedia();
+    if (mediaErr) {
+      setScheduleError(mediaErr);
       return;
     }
 
@@ -1153,9 +1213,9 @@ export default function CreatePostPage() {
       return;
     }
 
-    const ytError = validateYouTubeMedia();
-    if (ytError) {
-      setDiagnosticError(ytError, 'FORM_VALIDATION');
+    const mediaErr = validatePlatformMedia();
+    if (mediaErr) {
+      setDiagnosticError(mediaErr, 'FORM_VALIDATION');
       return;
     }
 

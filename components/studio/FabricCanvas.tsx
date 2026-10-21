@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState, useImperativeHandle, forwardRef } from 'react';
 import { fabric } from 'fabric';
-import { dataURLtoBlob, calculateFitScale } from '@/lib/studio/canvas-utils';
+import { dataURLtoBlob, calculateFitScale, smartResizeCanvasJSON, smartResizeCanvasObjects } from '@/lib/studio/canvas-utils';
 import { LayerItem, BrandKitDetail } from '@/lib/studio/fabric-types';
 import { applyBrandKitToCanvas, insertBrandLogoToCanvas } from '@/lib/studio/brand-applicator';
 
@@ -25,8 +25,21 @@ export interface FabricCanvasRef {
   insertLogo: (logoUrl: string) => Promise<void>;
   loadFromJSON: (json: any) => Promise<void>;
   getCanvasJSON: () => any;
-  exportBlob: (format?: 'png' | 'jpeg' | 'webp', quality?: number, multiplier?: number) => Promise<Blob>;
-  exportDataURL: (format?: 'png' | 'jpeg' | 'webp', quality?: number, multiplier?: number) => string;
+  exportBlob: (
+    format?: 'png' | 'jpeg' | 'webp',
+    quality?: number,
+    multiplier?: number,
+    targetPresetWidth?: number,
+    targetPresetHeight?: number
+  ) => Promise<Blob>;
+  exportDataURL: (
+    format?: 'png' | 'jpeg' | 'webp',
+    quality?: number,
+    multiplier?: number,
+    targetPresetWidth?: number,
+    targetPresetHeight?: number
+  ) => string;
+  resizeCanvas: (toWidth: number, toHeight: number) => void;
   undo: () => void;
   redo: () => void;
   setZoomScale: (zoom: number | 'fit') => void;
@@ -59,6 +72,7 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
   const canvasElRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fabricRef = useRef<fabric.Canvas | null>(null);
+  const prevDimensionsRef = useRef<{ width: number; height: number }>({ width, height });
 
   // Undo / Redo History
   const historyRef = useRef<string[]>([]);
@@ -327,6 +341,21 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
       canvas.dispose();
       fabricRef.current = null;
     };
+  }, []);
+
+  // Proportional Smart-Resizing when artboard width or height props change
+  useEffect(() => {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    const prevW = prevDimensionsRef.current.width;
+    const prevH = prevDimensionsRef.current.height;
+
+    if (prevW !== width || prevH !== height) {
+      smartResizeCanvasObjects(canvas, prevW, prevH, width, height);
+      prevDimensionsRef.current = { width, height };
+      updateFitScale();
+      saveStateToHistory();
+    }
   }, [width, height]);
 
   // Undo Function
@@ -793,8 +822,14 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
       return canvas.toJSON(['id', 'name', 'role', 'rx', 'ry', 'selectable']);
     },
 
-    // Export as Binary Blob
-    exportBlob: async (format = 'png', quality = 1.0, multiplier = 1) => {
+    // Export as Binary Blob (with optional target social preset scaling)
+    exportBlob: async (
+      format = 'png',
+      quality = 1.0,
+      multiplier = 1,
+      targetPresetWidth?: number,
+      targetPresetHeight?: number
+    ) => {
       const canvas = fabricRef.current;
       if (!canvas) throw new Error('Canvas not ready.');
 
@@ -802,17 +837,71 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
       canvas.renderAll();
 
       const cleanFormat = (format as string) === 'jpg' ? 'jpeg' : format;
-      const dataUrl = canvas.toDataURL({
-        format: cleanFormat,
-        quality,
-        multiplier,
+      const curW = canvas.getWidth();
+      const curH = canvas.getHeight();
+
+      // Direct export if no target preset or target matches current dimensions
+      if (
+        !targetPresetWidth ||
+        !targetPresetHeight ||
+        (curW === targetPresetWidth && curH === targetPresetHeight)
+      ) {
+        const dataUrl = canvas.toDataURL({
+          format: cleanFormat,
+          quality,
+          multiplier,
+        });
+        return dataURLtoBlob(dataUrl);
+      }
+
+      // Export scaled to target preset dimensions without mutating active canvas
+      const originalJSON = canvas.toJSON(['id', 'name', 'role', 'rx', 'ry', 'selectable']);
+      const resizedJSON = smartResizeCanvasJSON(
+        originalJSON,
+        curW,
+        curH,
+        targetPresetWidth,
+        targetPresetHeight
+      );
+
+      const offscreenEl = document.createElement('canvas');
+      offscreenEl.width = targetPresetWidth;
+      offscreenEl.height = targetPresetHeight;
+
+      const offscreenCanvas = new fabric.Canvas(offscreenEl, {
+        width: targetPresetWidth,
+        height: targetPresetHeight,
+        backgroundColor: canvas.backgroundColor || '#FFFFFF',
+        enableRetinaScaling: false,
       });
 
-      return dataURLtoBlob(dataUrl);
+      return new Promise<Blob>((resolve, reject) => {
+        try {
+          offscreenCanvas.loadFromJSON(resizedJSON, () => {
+            offscreenCanvas.renderAll();
+            const dataUrl = offscreenCanvas.toDataURL({
+              format: cleanFormat,
+              quality,
+              multiplier,
+            });
+            offscreenCanvas.dispose();
+            resolve(dataURLtoBlob(dataUrl));
+          });
+        } catch (err) {
+          offscreenCanvas.dispose();
+          reject(err);
+        }
+      });
     },
 
-    // Export as Data URL
-    exportDataURL: (format = 'png', quality = 1.0, multiplier = 1) => {
+    // Export as Data URL (with optional target preset scaling)
+    exportDataURL: (
+      format = 'png',
+      quality = 1.0,
+      multiplier = 1,
+      targetPresetWidth?: number,
+      targetPresetHeight?: number
+    ) => {
       const canvas = fabricRef.current;
       if (!canvas) return '';
 
@@ -825,6 +914,20 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
         quality,
         multiplier,
       });
+    },
+
+    // Live Smart-Resize of active canvas artboard
+    resizeCanvas: (toWidth: number, toHeight: number) => {
+      const canvas = fabricRef.current;
+      if (!canvas) return;
+      const curW = canvas.getWidth();
+      const curH = canvas.getHeight();
+      if (curW === toWidth && curH === toHeight) return;
+
+      smartResizeCanvasObjects(canvas, curW, curH, toWidth, toHeight);
+      prevDimensionsRef.current = { width: toWidth, height: toHeight };
+      updateFitScale();
+      saveStateToHistory();
     },
 
     // Undo

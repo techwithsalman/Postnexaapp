@@ -213,6 +213,10 @@ export default function StudioEditorPage() {
 
     if (!confirm(`Switch dimensions to ${preset.label} (${preset.width}x${preset.height}px)?`)) return;
 
+    if (canvasRef.current) {
+      canvasRef.current.resizeCanvas(preset.width, preset.height);
+    }
+
     setProject({
       ...project,
       width: preset.width,
@@ -538,13 +542,16 @@ export default function StudioEditorPage() {
         onClose={() => setIsExportModalOpen(false)}
         projectTitle={project.title}
         projectId={project.id}
-        onExportBlob={(fmt, q, m) => {
+        canvasWidth={project.width}
+        canvasHeight={project.height}
+        currentCategory={project.category}
+        onExportBlob={(fmt, q, m, targetW, targetH) => {
           if (!canvasRef.current) throw new Error('Canvas not ready');
-          return canvasRef.current.exportBlob(fmt, q, m);
+          return canvasRef.current.exportBlob(fmt, q, m, targetW, targetH);
         }}
-        onExportDataURL={(fmt, q, m) => {
+        onExportDataURL={(fmt, q, m, targetW, targetH) => {
           if (!canvasRef.current) return '';
-          return canvasRef.current.exportDataURL(fmt, q, m);
+          return canvasRef.current.exportDataURL(fmt, q, m, targetW, targetH);
         }}
       />
     </div>

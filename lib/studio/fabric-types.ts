@@ -139,3 +139,63 @@ export interface BrandKitDetail {
   logoUrl?: string | null;
   tagline?: string | null;
 }
+
+export interface PlatformPublishCapability {
+  platformId: string;
+  name: string;
+  supportsDirectImagePublish: boolean;
+  recommendedPresets: string[];
+  notes: string;
+}
+
+export const PLATFORM_PUBLISH_CAPABILITIES: Record<string, PlatformPublishCapability> = {
+  INSTAGRAM: {
+    platformId: 'INSTAGRAM',
+    name: 'Instagram',
+    supportsDirectImagePublish: true,
+    recommendedPresets: ['INSTAGRAM_POST', 'INSTAGRAM_PORTRAIT', 'INSTAGRAM_STORY'],
+    notes: 'Direct feed photo & carousel publishing supported via Meta Graph API.',
+  },
+  FACEBOOK: {
+    platformId: 'FACEBOOK',
+    name: 'Facebook',
+    supportsDirectImagePublish: true,
+    recommendedPresets: ['FACEBOOK_POST', 'INSTAGRAM_POST'],
+    notes: 'Direct photo feed publishing to Pages supported via Meta Graph API.',
+  },
+  LINKEDIN: {
+    platformId: 'LINKEDIN',
+    name: 'LinkedIn',
+    supportsDirectImagePublish: true,
+    recommendedPresets: ['LINKEDIN_POST', 'INSTAGRAM_POST'],
+    notes: 'Direct single-image and multi-image posts supported via LinkedIn v2 API.',
+  },
+  PINTEREST: {
+    platformId: 'PINTEREST',
+    name: 'Pinterest',
+    supportsDirectImagePublish: true,
+    recommendedPresets: ['PINTEREST_PIN'],
+    notes: 'Direct Pin creation with image and destination link supported.',
+  },
+  TWITTER: {
+    platformId: 'TWITTER',
+    name: 'X (Twitter)',
+    supportsDirectImagePublish: true,
+    recommendedPresets: ['TWITTER_POST', 'INSTAGRAM_POST'],
+    notes: 'Direct photo tweet publishing supported via X API v2.',
+  },
+  TIKTOK: {
+    platformId: 'TIKTOK',
+    name: 'TikTok',
+    supportsDirectImagePublish: false,
+    recommendedPresets: ['TIKTOK_COVER'],
+    notes: 'TikTok is a video-first platform. Exported images serve as high-impact video covers or story stills. PostNexa enforces video-only publishing for TikTok.',
+  },
+  YOUTUBE: {
+    platformId: 'YOUTUBE',
+    name: 'YouTube',
+    supportsDirectImagePublish: false,
+    recommendedPresets: ['YOUTUBE_THUMBNAIL'],
+    notes: 'YouTube requires video uploads. Exported graphics are formatted as 1280x720 video thumbnails.',
+  },
+};
