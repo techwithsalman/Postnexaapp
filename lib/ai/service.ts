@@ -130,6 +130,28 @@ export async function callGeminiApi(
     data = await res.json().catch(() => ({}));
   }
 
+  // Automatic Model Migration Fallback:
+  // If the configured model is retired/not found (HTTP 404), try Google's active flash models
+  if (res.status === 404) {
+    const candidateFallbacks = ['gemini-flash-lite-latest', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'].filter((m) => m !== cleanModel);
+    for (const altModel of candidateFallbacks) {
+      const altUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(altModel)}:generateContent`;
+      const altRes = await fetch(altUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (altRes.ok) {
+        res = altRes;
+        data = await altRes.json().catch(() => ({}));
+        break;
+      }
+    }
+  }
+
   if (!res.ok) {
     const errMsg = data?.error?.message || `Gemini API returned HTTP ${res.status}`;
     console.error('[Gemini API Error]', res.status, errMsg, data?.error?.details || '');

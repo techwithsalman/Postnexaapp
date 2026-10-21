@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from './prisma';
 import { getSession } from './auth';
+import { getEnv } from './env';
 
 export class AdminAccessError extends Error {
   status: number;
@@ -63,7 +64,7 @@ export async function getPrimaryWorkspaceForUser(userId: string) {
 }
 
 export async function isSuperAdminUser(userId: string, email?: string): Promise<boolean> {
-  const configuredSuperAdmin = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+  const configuredSuperAdmin = (getEnv('SUPER_ADMIN_EMAIL') || process.env.SUPER_ADMIN_EMAIL || 'postnexa.online@gmail.com').trim().toLowerCase();
   if (configuredSuperAdmin && email && email.trim().toLowerCase() === configuredSuperAdmin) {
     return true;
   }

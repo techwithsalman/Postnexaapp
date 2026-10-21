@@ -24,6 +24,7 @@ import {
   getGeminiQuotaStatus,
 } from '@/lib/ai/credits';
 import { isSuperAdminUser } from '@/lib/super-admin';
+import { getEnv } from '@/lib/env';
 
 const VALID_PLATFORMS: AiPlatform[] = [
   'TIKTOK',
@@ -76,7 +77,7 @@ export async function GET(req: NextRequest) {
     }
 
     const quotaStatus = await getGeminiQuotaStatus();
-    const adminOnlyEnforced = (process.env.AI_ADMIN_ONLY ?? 'true').toLowerCase() === 'true';
+    const adminOnlyEnforced = getEnv('AI_ADMIN_ONLY', 'true').toLowerCase() === 'true';
     const isUserAdmin = await isSuperAdminUser(session.userId, session.email);
 
     return NextResponse.json({
@@ -121,7 +122,7 @@ export async function POST(req: NextRequest) {
     }
 
     // 2b. Temporary admin-only access restriction for initial live testing
-    const adminOnlyEnforced = (process.env.AI_ADMIN_ONLY ?? 'true').toLowerCase() === 'true';
+    const adminOnlyEnforced = getEnv('AI_ADMIN_ONLY', 'true').toLowerCase() === 'true';
     if (adminOnlyEnforced) {
       const isUserAdmin = await isSuperAdminUser(session.userId, session.email);
       if (!isUserAdmin) {
