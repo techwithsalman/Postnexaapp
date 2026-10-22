@@ -92,7 +92,7 @@ export async function POST(req: NextRequest) {
     );
     reservationId = reservation.reservationId;
 
-    // 6. Build prompts & execute Gemini API call
+    // 6. Build prompts & execute Gemini API call with bounded timeout + one retry
     const copilotInput: PromptToDesignInput = {
       prompt: prompt.trim(),
       platform,
@@ -105,11 +105,49 @@ export async function POST(req: NextRequest) {
 
     const { systemPrompt, userPrompt } = buildDesignGenerationPrompt(copilotInput);
 
+    // Gemini free-tier can take 20-28s for multi-concept JSON on flash-lite.
+    // We enforce a 25-second AbortController timeout to surface a clear error
+    // before Cloudflare's 30-second gateway timeout fires an opaque HTTP 524.
+    const GEMINI_TIMEOUT_MS = 25_000;
+    const RETRY_DELAY_MS = 2_000;
+
+    async function callWithTimeout(attempt: number): Promise<string> {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+      try {
+        if (providerConfig.provider === 'gemini') {
+          return await callGeminiApi(systemPrompt, userPrompt, providerConfig.apiKey, providerConfig.model, {
+            signal: controller.signal,
+            // Increase token budget: 3 concepts × ~5-7 objects × ~150 tokens each ≈ 3200 tokens needed
+            maxOutputTokens: 4096,
+          });
+        } else {
+          return await callOpenAiApi(systemPrompt, userPrompt, providerConfig.apiKey, providerConfig.model);
+        }
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+
     let rawOutput = '';
-    if (providerConfig.provider === 'gemini') {
-      rawOutput = await callGeminiApi(systemPrompt, userPrompt, providerConfig.apiKey, providerConfig.model);
-    } else {
-      rawOutput = await callOpenAiApi(systemPrompt, userPrompt, providerConfig.apiKey, providerConfig.model);
+    try {
+      rawOutput = await callWithTimeout(1);
+    } catch (firstErr: any) {
+      const isRetryable =
+        firstErr?.code === 'GEMINI_TIMEOUT' ||
+        firstErr?.status === 504 ||
+        firstErr?.status === 503 ||
+        firstErr?.status === 502;
+
+      if (isRetryable) {
+        // One retry after short delay — reuse same idempotencyKey (no double-charge)
+        console.warn('[AI Copilot] First attempt timed out or 5xx, retrying once after delay…', firstErr?.code);
+        await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
+        // Will throw through to the outer catch if it fails again, releasing credit
+        rawOutput = await callWithTimeout(2);
+      } else {
+        throw firstErr;
+      }
     }
 
     // 7. Parse and validate 3 distinct concepts

@@ -53,6 +53,8 @@ export default function AiCopilotPanel({
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatedConcepts, setGeneratedConcepts] = useState<DesignConcept[]>([]);
   const [generationError, setGenerationError] = useState<string | null>(null);
+  /** Shows a "taking longer than expected" hint after 15 seconds */
+  const [generationSlow, setGenerationSlow] = useState(false);
 
   // 2. Smart Text Tools State
   const [textActionLoading, setTextActionLoading] = useState<string | null>(null);
@@ -87,8 +89,18 @@ export default function AiCopilotPanel({
 
     setIsGenerating(true);
     setGenerationError(null);
+    setGenerationSlow(false);
 
     const dims = SOCIAL_PRESETS[selectedPlatform] || { width: 1080, height: 1080 };
+
+    // Abort the request if Cloudflare's 30s window is about to close.
+    // We use 27s so there's 3s for the server to respond before gateway timeout.
+    const controller = new AbortController();
+    const FRONTEND_TIMEOUT_MS = 27_000;
+    const SLOW_HINT_MS = 15_000;
+
+    const timeoutId = setTimeout(() => controller.abort(), FRONTEND_TIMEOUT_MS);
+    const slowHintId = setTimeout(() => setGenerationSlow(true), SLOW_HINT_MS);
 
     try {
       const res = await fetch('/api/studio/copilot/generate', {
@@ -103,6 +115,7 @@ export default function AiCopilotPanel({
           targetWidth: dims.width,
           targetHeight: dims.height,
         }),
+        signal: controller.signal,
       });
 
       const data = await res.json();
@@ -114,9 +127,18 @@ export default function AiCopilotPanel({
       setGeneratedConcepts(data.concepts || []);
     } catch (err: any) {
       console.error('Design generation error:', err);
-      setGenerationError(err.message || 'Generation failed. Please try again.');
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        setGenerationError(
+          'Generation timed out after 27 seconds. The AI is under heavy load — please try a shorter prompt or try again in a moment.'
+        );
+      } else {
+        setGenerationError(err.message || 'Generation failed. Please try again.');
+      }
     } finally {
+      clearTimeout(timeoutId);
+      clearTimeout(slowHintId);
       setIsGenerating(false);
+      setGenerationSlow(false);
     }
   };
 
@@ -335,7 +357,7 @@ export default function AiCopilotPanel({
             {isGenerating ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin text-amber-200" />
-                <span>Designing 3 Concepts with Gemini...</span>
+                <span>{generationSlow ? 'Still working — Gemini is thinking...' : 'Designing 3 Concepts with Gemini...'}</span>
               </>
             ) : (
               <>
@@ -344,6 +366,13 @@ export default function AiCopilotPanel({
               </>
             )}
           </button>
+
+          {generationSlow && isGenerating && (
+            <div className="p-2.5 bg-amber-950/30 border border-amber-500/30 rounded-xl text-xs text-amber-300 flex items-start gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0 mt-0.5" />
+              <span>Taking longer than expected. Gemini is generating complex layouts — please wait up to 27 seconds…</span>
+            </div>
+          )}
 
           {generationError && (
             <div className="p-3 bg-red-950/40 border border-red-500/40 rounded-xl text-xs text-red-300 flex items-start gap-2">

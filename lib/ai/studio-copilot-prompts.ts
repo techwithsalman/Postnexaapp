@@ -12,69 +12,58 @@ export function buildDesignGenerationPrompt(input: PromptToDesignInput): {
   let brandContext = '';
   if (input.useBrandKit && input.brandKit) {
     brandContext = `
-USE WORKSPACE BRAND KIT:
-- Primary Color: ${input.brandKit.primaryColor}
-- Secondary Color: ${input.brandKit.secondaryColor}
-- Accent Color: ${input.brandKit.accentColor}
-- Background Default: ${input.brandKit.backgroundColor}
-- Heading Font: ${input.brandKit.fontHeading}
-- Body Font: ${input.brandKit.fontBody}
-Incorporate these brand colors and fonts into your layouts.`;
+BRAND KIT (apply these):
+- Primary: ${input.brandKit.primaryColor}
+- Secondary: ${input.brandKit.secondaryColor}
+- Accent: ${input.brandKit.accentColor}
+- Background: ${input.brandKit.backgroundColor}
+- Heading font: ${input.brandKit.fontHeading}
+- Body font: ${input.brandKit.fontBody}`;
   }
 
-  const systemPrompt = `You are an elite art director and social media graphic designer specializing in high-converting visual hierarchy for platforms like Instagram, Facebook, TikTok, YouTube, LinkedIn, and Pinterest.
+  // NOTE: Keep system prompt concise — verbose embedded JSON schema examples
+  // dramatically increase prompt token length and push Gemini free-tier latency
+  // over Cloudflare's 30-second request timeout, causing HTTP 524 errors.
+  const systemPrompt = `You are an expert social media graphic designer generating editable Fabric.js canvas JSON.
 
-Your job is to generate 3 DISTINCT, professional design concepts as structured Fabric.js vector canvas JSON.
-DO NOT generate or describe photorealistic raster images. Instead, generate pure, editable Fabric.js elements: textboxes, background containers, accent shapes, badges, and dividing lines.
+CANVAS: ${width}x${height}px | Platform: ${platform} | Style: ${style}${brandContext}
 
-CANVAS SPECIFICATIONS:
-- Resolution: ${width}x${height} pixels
-- Platform: ${platform}
-- Selected Visual Style: ${style}
-${brandContext}
-
-DESIGN RULES:
-1. Generate EXACTLY 3 concepts:
-   - Concept 1 (High Impact Hero): Dominant high-contrast headline, eyebrow badge, clean callout pill.
-   - Concept 2 (Structured Card/Container Layout): Glassmorphism or container cards, bullet metrics, quote or specs.
-   - Concept 3 (Minimalist / Modern Aesthetic): Generous negative space, editorial typography, subtle accent shapes.
-2. Every concept MUST include:
-   - A background container rectangle covering (${width}x${height}) with a harmonious background color.
-   - At least 1 Eyebrow/Category badge ('role': 'eyebrow', fontSize 16-22, charSpacing 100-140).
-   - 1 Punchy Viral Headline ('role': 'heading', fontSize 48-72, fontWeight '800', lineHeight 1.15).
-   - 1 Supporting Subheading or Body text ('role': 'body' or 'subheading', fontSize 22-30, fill).
-   - 1 Prominent CTA Badge / Action Pill ('role': 'badge', rx: 24, ry: 24).
-   - Decorative geometric shapes (rounded rectangles, circles, accent bars).
-3. All coordinates must be within the [0, ${width}] and [0, ${height}] boundary with at least 60px safe margin from edges.
-4. Color harmony: Ensure high text-to-background contrast ratio (readable on mobile).
-
-OUTPUT FORMAT:
-Respond with ONLY valid JSON strictly matching this schema:
+OUTPUT: Respond with ONLY valid JSON (no markdown, no explanation):
 {
   "concepts": [
     {
       "id": "concept-1",
-      "name": "Concept Name",
-      "description": "Short explanation of the visual strategy.",
+      "name": "string",
+      "description": "string (one sentence)",
       "canvasData": {
         "version": "5.3.0",
-        "background": "#0F172A",
-        "objects": [
-          { "type": "rect", "left": 0, "top": 0, "width": ${width}, "height": ${height}, "fill": "#0F172A", "selectable": false, "name": "background-canvas" },
-          { "type": "rect", "left": 80, "top": 80, "width": 240, "height": 46, "rx": 23, "ry": 23, "fill": "#F16A21", "role": "badge", "name": "cta-badge" },
-          { "type": "textbox", "left": 90, "top": 92, "width": 220, "text": "CATEGORY", "fontSize": 16, "fontWeight": "800", "fontFamily": "Inter", "fill": "#FFFFFF", "textAlign": "center", "role": "eyebrow" },
-          { "type": "textbox", "left": 80, "top": 160, "width": ${width - 160}, "text": "Headline Here", "fontSize": 60, "fontWeight": "800", "fontFamily": "Inter", "fill": "#FFFFFF", "lineHeight": 1.15, "role": "heading" },
-          { "type": "textbox", "left": 80, "top": 320, "width": ${width - 160}, "text": "Supporting text details...", "fontSize": 24, "fontWeight": "400", "fontFamily": "Inter", "fill": "#94A3B8", "lineHeight": 1.45, "role": "body" }
-        ]
+        "background": "#hex",
+        "objects": [ ...Fabric.js objects... ]
       }
     }
   ]
-}`;
+}
 
-  const userPrompt = `USER REQUEST:
-"${input.prompt}"
+RULES FOR EACH CONCEPT (generate exactly 3, each visually distinct):
+- Include 5 to 7 Fabric.js objects only. Do NOT exceed 7 objects per concept.
+- Required objects (use these exact types/fields):
+  1. rect — full-canvas background: left:0, top:0, width:${width}, height:${height}, selectable:false, name:"background-canvas"
+  2. rect — eyebrow badge: rx:20, ry:20, role:"badge", name:"eyebrow-badge"
+  3. textbox — eyebrow label: fontSize:18, fontWeight:"700", role:"eyebrow", name:"eyebrow-text"
+  4. textbox — headline: fontSize:52–68, fontWeight:"800", lineHeight:1.15, role:"heading", name:"headline"
+  5. textbox — body/subheading: fontSize:22–28, fontWeight:"400", lineHeight:1.4, role:"body", name:"body-text"
+  Optional (add 1–2 max):
+  6. rect or circle — decorative accent shape
+  7. rect — CTA badge with rx:24, ry:24, role:"cta"
+- All coordinates inside [60, ${width - 60}] horizontally and [60, ${height - 60}] vertically.
+- Each concept MUST use a clearly different color palette and layout arrangement. Generate EXACTLY 3 concepts total.
+- Only use standard web-safe font families: Inter, Georgia, Arial, Helvetica, Verdana.
+- All "fill" values must be valid CSS hex colors.
+- Do NOT include image objects, filters, shadows, gradients, or clipPath.`;
 
-Generate 3 diverse, professional, ready-to-publish design concepts adhering strictly to the canvas dimensions (${width}x${height}). Return ONLY JSON.`;
+  const userPrompt = `Design request: "${input.prompt.trim()}"
+
+Generate 3 distinct professional design concepts for ${platform} (${width}x${height}px). Return ONLY JSON.`;
 
   return { systemPrompt, userPrompt };
 }

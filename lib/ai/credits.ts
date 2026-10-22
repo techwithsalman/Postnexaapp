@@ -93,7 +93,9 @@ async function lockProviderAndWorkspace(tx: any, workspaceId: string): Promise<v
     const envUrl = getDatabaseUrl();
     const isPostgres = envUrl.startsWith('postgres://') || envUrl.startsWith('postgresql://');
     if (isPostgres) {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(424242)`;
+      // Wrap in a subquery so Prisma receives a typed row (OID integer) instead of
+      // pg's void return type (OID 2278), which Prisma cannot deserialise.
+      await tx.$queryRaw`SELECT 1 AS "locked" FROM (SELECT pg_advisory_xact_lock(424242)) AS "l"`;
       await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
     }
   } catch (err: any) {

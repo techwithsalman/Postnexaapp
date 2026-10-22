@@ -65,7 +65,13 @@ export async function callGeminiApi(
   systemPrompt: string,
   userPrompt: string,
   apiKey: string,
-  model: string
+  model: string,
+  options?: {
+    /** AbortSignal for timeout / cancellation support */
+    signal?: AbortSignal;
+    /** Override max output tokens (default: 2048) */
+    maxOutputTokens?: number;
+  }
 ): Promise<string> {
   // Use secure authentication header (x-goog-api-key) rather than URL query parameters to avoid logging secrets
   const cleanModel = model.replace(/^models\//, '').trim();
@@ -81,7 +87,7 @@ export async function callGeminiApi(
     generationConfig: {
       temperature: 0.7,
       topP: 0.95,
-      maxOutputTokens: 2048,
+      maxOutputTokens: options?.maxOutputTokens ?? 2048,
       responseMimeType: 'application/json',
     },
   };
@@ -99,6 +105,17 @@ export async function callGeminiApi(
       'x-goog-api-key': apiKey,
     },
     body: JSON.stringify(payload),
+    signal: options?.signal,
+  }).catch((err: any) => {
+    // AbortError is thrown when AbortController.abort() fires (e.g. our 25s timeout)
+    if (err?.name === 'AbortError' || options?.signal?.aborted) {
+      throw new AiServiceError(
+        'Gemini API timed out. The design request took too long. Try a shorter or simpler prompt.',
+        'GEMINI_TIMEOUT',
+        504
+      );
+    }
+    throw err;
   });
 
   let data = await res.json().catch(() => ({}));
