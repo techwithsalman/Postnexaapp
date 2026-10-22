@@ -6,6 +6,21 @@ import { dataURLtoBlob, calculateFitScale, smartResizeCanvasJSON, smartResizeCan
 import { LayerItem, BrandKitDetail } from '@/lib/studio/fabric-types';
 import { applyBrandKitToCanvas, insertBrandLogoToCanvas } from '@/lib/studio/brand-applicator';
 
+// Defensive patch for Fabric 5.x stylesToArray bug when text objects have no styles defined
+if (typeof window !== 'undefined' && (fabric as any)?.util?.stylesToArray) {
+  const origStylesToArray = (fabric as any).util.stylesToArray;
+  (fabric as any).util.stylesToArray = function (styles: any, text: any) {
+    if (!styles || typeof styles !== 'object') {
+      return [];
+    }
+    try {
+      return origStylesToArray.call(this, styles, text);
+    } catch {
+      return [];
+    }
+  };
+}
+
 export interface FabricCanvasRef {
   addText: (preset?: 'heading' | 'subheading' | 'body' | 'eyebrow') => void;
   addShape: (type: 'rect' | 'circle' | 'triangle' | 'star' | 'line' | 'badge') => void;
@@ -190,17 +205,39 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
     // Load initial canvas data if provided
     if (initialCanvasData) {
       try {
-        const parsed = typeof initialCanvasData === 'string' ? JSON.parse(initialCanvasData) : initialCanvasData;
+        const parsed = typeof initialCanvasData === 'string' ? JSON.parse(initialCanvasData) : JSON.parse(JSON.stringify(initialCanvasData));
+        if (Array.isArray(parsed?.objects)) {
+          parsed.objects.forEach((obj: any) => {
+            if ((obj.type === 'textbox' || obj.type === 'text') && !obj.styles) {
+              obj.styles = [];
+            }
+          });
+        }
+        const bg = parsed?.background || parsed?.backgroundColor;
+        if (bg) {
+          parsed.background = bg;
+          parsed.backgroundColor = bg;
+        }
+
+        isHistoryActionRef.current = true;
         canvas.loadFromJSON(parsed, () => {
-          canvas.getObjects().forEach(customizeObjectControls);
-          canvas.renderAll();
-          historyRef.current = [JSON.stringify(canvas.toJSON(['id', 'name', 'role', 'rx', 'ry', 'selectable']))];
-          historyIndexRef.current = 0;
-          onHistoryChange?.(false, false);
-          syncLayers();
+          try {
+            if (bg) {
+              canvas.backgroundColor = bg;
+            }
+            canvas.getObjects().forEach(customizeObjectControls);
+            canvas.renderAll();
+            historyRef.current = [JSON.stringify(canvas.toJSON(['id', 'name', 'role', 'rx', 'ry', 'selectable']))];
+            historyIndexRef.current = 0;
+            onHistoryChange?.(false, false);
+            syncLayers();
+          } finally {
+            isHistoryActionRef.current = false;
+          }
         });
       } catch (err) {
         console.warn('Could not parse initial canvas JSON:', err);
+        isHistoryActionRef.current = false;
         historyRef.current = [JSON.stringify(canvas.toJSON())];
         historyIndexRef.current = 0;
       }
@@ -802,16 +839,53 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
       const canvas = fabricRef.current;
       if (!canvas) return;
 
-      return new Promise<void>((resolve) => {
-        canvas.loadFromJSON(json, () => {
-          canvas.getObjects().forEach(customizeObjectControls);
-          canvas.renderAll();
-          historyRef.current = [JSON.stringify(canvas.toJSON(['id', 'name', 'role', 'rx', 'ry', 'selectable']))];
-          historyIndexRef.current = 0;
-          onHistoryChange?.(false, false);
-          syncLayers();
-          resolve();
+      // Ensure history action flag is active during bulk loading to suppress intermediate history/autosave events
+      isHistoryActionRef.current = true;
+
+      // Normalize json if string
+      const parsed = typeof json === 'string' ? JSON.parse(json) : JSON.parse(JSON.stringify(json));
+
+      // Defensive check: ensure every textbox/text object has a valid styles array to prevent Fabric stylesToArray crash
+      if (Array.isArray(parsed?.objects)) {
+        parsed.objects.forEach((obj: any) => {
+          if ((obj.type === 'textbox' || obj.type === 'text') && !obj.styles) {
+            obj.styles = [];
+          }
         });
+      }
+
+      const bg = parsed?.background || parsed?.backgroundColor;
+      if (bg) {
+        parsed.background = bg;
+        parsed.backgroundColor = bg;
+      }
+
+      return new Promise<void>((resolve, reject) => {
+        try {
+          canvas.loadFromJSON(parsed, () => {
+            try {
+              if (bg) {
+                canvas.backgroundColor = bg;
+              }
+              canvas.getObjects().forEach(customizeObjectControls);
+              canvas.renderAll();
+              historyRef.current = [JSON.stringify(canvas.toJSON(['id', 'name', 'role', 'rx', 'ry', 'selectable']))];
+              historyIndexRef.current = 0;
+              onHistoryChange?.(false, false);
+              syncLayers();
+              resolve();
+            } catch (postErr) {
+              console.error('[FabricCanvas loadFromJSON callback error]', postErr);
+              resolve();
+            } finally {
+              isHistoryActionRef.current = false;
+            }
+          });
+        } catch (loadErr) {
+          isHistoryActionRef.current = false;
+          console.error('[FabricCanvas loadFromJSON error]', loadErr);
+          reject(loadErr);
+        }
       });
     },
 

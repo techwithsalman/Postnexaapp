@@ -64,6 +64,7 @@ export function parseAndValidateDesignConcepts(
       height,
       fill: background,
       selectable: false,
+      evented: false,
       name: 'background-canvas',
     });
 
@@ -95,6 +96,7 @@ export function parseAndValidateDesignConcepts(
           lineHeight: Number.isFinite(Number(obj.lineHeight)) ? Math.min(2.5, Math.max(0.8, Number(obj.lineHeight))) : 1.2,
           charSpacing: Number.isFinite(Number(obj.charSpacing)) ? Number(obj.charSpacing) : 0,
           role: obj.role || 'body',
+          styles: Array.isArray(obj.styles) ? obj.styles : [],
         });
       } else if (type === 'rect') {
         sanitizedObjects.push({
@@ -137,6 +139,7 @@ export function parseAndValidateDesignConcepts(
         fontFamily: 'Inter',
         fill: '#FFFFFF',
         role: 'heading',
+        styles: [],
       });
     }
 
@@ -147,6 +150,7 @@ export function parseAndValidateDesignConcepts(
       canvasData: {
         version: '5.3.0',
         background,
+        backgroundColor: background,
         objects: sanitizedObjects,
       },
     });

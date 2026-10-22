@@ -245,8 +245,10 @@ export default function StudioEditorPage() {
 
     if (canvasRef.current && tmpl.canvasData) {
       await canvasRef.current.loadFromJSON(tmpl.canvasData);
-      setCanvasBg(tmpl.canvasData.background || '#FFFFFF');
-      handleCanvasModified(tmpl.canvasData);
+      const bg = tmpl.canvasData.background || (tmpl.canvasData as any).backgroundColor || '#FFFFFF';
+      setCanvasBg(bg);
+      const currentJSON = canvasRef.current.getCanvasJSON() || tmpl.canvasData;
+      handleCanvasModified(currentJSON);
     }
   };
 
@@ -256,8 +258,10 @@ export default function StudioEditorPage() {
 
     if (canvasRef.current && concept.canvasData) {
       await canvasRef.current.loadFromJSON(concept.canvasData);
-      setCanvasBg(concept.canvasData.background || '#0F172A');
-      handleCanvasModified(concept.canvasData);
+      const bg = concept.canvasData.background || (concept.canvasData as any).backgroundColor || '#0F172A';
+      setCanvasBg(bg);
+      const currentJSON = canvasRef.current.getCanvasJSON() || concept.canvasData;
+      handleCanvasModified(currentJSON);
     }
   };
 

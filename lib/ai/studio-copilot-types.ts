@@ -40,6 +40,7 @@ export interface DesignConcept {
   canvasData: {
     version: string;
     background: string;
+    backgroundColor?: string;
     objects: any[];
   };
 }

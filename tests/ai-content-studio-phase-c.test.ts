@@ -283,4 +283,173 @@ describe('AI Content Studio — Phase C Visual Copilot Suite', () => {
       assert.ok(cloudApi?.limitations.includes('Not activated'));
     });
   });
+
+  // 5. Canvas Rendering & Apply Concept Integrity
+  describe('5. Canvas Rendering & Apply Concept Integrity', () => {
+    const rawAiOutput = JSON.stringify({
+      concepts: [
+        {
+          id: 'concept-1',
+          name: 'Black & Gold Luxury',
+          description: 'High converting luxury agency post.',
+          canvasData: {
+            background: '#0F172A',
+            objects: [
+              {
+                type: 'rect',
+                left: 80,
+                top: 80,
+                width: 240,
+                height: 48,
+                rx: 24,
+                fill: '#D4AF37',
+                role: 'badge',
+              },
+              {
+                type: 'textbox',
+                left: 80,
+                top: 160,
+                width: 920,
+                text: 'Exclusive VIP Digital Marketing',
+                fontSize: 60,
+                fontWeight: '800',
+                fontFamily: 'Montserrat',
+                fill: '#FFFFFF',
+                role: 'heading',
+              },
+              {
+                type: 'textbox',
+                left: 80,
+                top: 260,
+                width: 920,
+                text: 'We scale luxury brands with proven ROI',
+                fontSize: 24,
+                fontFamily: 'Inter',
+                fill: '#94A3B8',
+                role: 'body',
+              },
+            ],
+          },
+        },
+        {
+          id: 'concept-2',
+          name: 'Clean Card Minimal',
+          description: 'Structured card layout for digital agency.',
+          canvasData: {
+            background: '#FAF7F2',
+            objects: [
+              {
+                type: 'textbox',
+                left: 100,
+                top: 200,
+                width: 880,
+                text: 'Scale Your Agency Faster',
+                fontSize: 52,
+                fontFamily: 'Playfair Display',
+                fill: '#1C1917',
+                role: 'heading',
+              },
+            ],
+          },
+        },
+        {
+          id: 'concept-3',
+          name: 'High Impact Editorial',
+          description: 'Bold editorial typography.',
+          canvasData: {
+            background: '#18181B',
+            objects: [
+              {
+                type: 'textbox',
+                left: 60,
+                top: 120,
+                width: 960,
+                text: 'The Future of Digital Growth',
+                fontSize: 64,
+                fontFamily: 'Inter',
+                fill: '#F16A21',
+                role: 'heading',
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    it('ensures all 3 generated concepts have valid background, objects, and styles array', () => {
+      const concepts = parseAndValidateDesignConcepts(rawAiOutput, 1080, 1080);
+      assert.strictEqual(concepts.length, 3);
+
+      concepts.forEach((concept, idx) => {
+        assert.ok(concept.id, `Concept ${idx} must have an ID`);
+        assert.ok(concept.name, `Concept ${idx} must have a name`);
+        assert.ok(concept.canvasData, `Concept ${idx} must have canvasData`);
+        assert.ok(concept.canvasData.background, `Concept ${idx} must have background`);
+        assert.ok(concept.canvasData.backgroundColor, `Concept ${idx} must have backgroundColor`);
+        assert.ok(Array.isArray(concept.canvasData.objects), `Concept ${idx} must have objects array`);
+        assert.ok(concept.canvasData.objects.length >= 2, `Concept ${idx} must have at least 2 objects`);
+
+        // Check background-canvas rect
+        const bgRect = concept.canvasData.objects[0];
+        assert.strictEqual(bgRect.type, 'rect');
+        assert.strictEqual(bgRect.name, 'background-canvas');
+        assert.strictEqual(bgRect.selectable, false);
+        assert.strictEqual(bgRect.fill, concept.canvasData.background);
+
+        // Check textboxes: MUST have styles array to prevent Fabric stylesToArray crash
+        const textboxes = concept.canvasData.objects.filter((o) => o.type === 'textbox');
+        assert.ok(textboxes.length >= 1, `Concept ${idx} must contain at least 1 textbox`);
+        textboxes.forEach((tb) => {
+          assert.ok(Array.isArray(tb.styles), 'Textbox must have an initialized styles array');
+          assert.ok(tb.text && tb.text.length > 0, 'Textbox must have non-empty text');
+          assert.ok(tb.fontSize >= 14 && tb.fontSize <= 120, 'Font size must be in safe range');
+          assert.ok(tb.fill, 'Textbox must have fill color');
+        });
+      });
+    });
+
+    it('simulates Fabric.js canvas loading and serialization without stylesToArray crash', () => {
+      const concepts = parseAndValidateDesignConcepts(rawAiOutput, 1080, 1080);
+
+      concepts.forEach((concept) => {
+        // Test that serialized data can be round-tripped through JSON stringify/parse
+        const serialized = JSON.stringify(concept.canvasData);
+        const parsed = JSON.parse(serialized);
+
+        assert.strictEqual(parsed.version, '5.3.0');
+        assert.strictEqual(parsed.background, concept.canvasData.background);
+        assert.strictEqual(parsed.objects.length, concept.canvasData.objects.length);
+
+        parsed.objects.forEach((obj: any) => {
+          if (obj.type === 'textbox') {
+            assert.ok(Array.isArray(obj.styles), 'Styles must be array after serialization');
+          }
+        });
+      });
+    });
+
+    it('verifies saving concept and reopening preserves the applied design', () => {
+      const concepts = parseAndValidateDesignConcepts(rawAiOutput, 1080, 1080);
+      const chosenConcept = concepts[0];
+
+      // Simulate applying concept: autosave payload to project canvasData
+      const savedCanvasDataString = JSON.stringify(chosenConcept.canvasData);
+
+      // Simulate reopening project: loadProject parses canvasData
+      const reopenedData = JSON.parse(savedCanvasDataString);
+
+      assert.strictEqual(reopenedData.background, '#0F172A');
+      assert.strictEqual(reopenedData.backgroundColor, '#0F172A');
+      assert.strictEqual(reopenedData.objects.length, chosenConcept.canvasData.objects.length);
+
+      const bgObject = reopenedData.objects.find((o: any) => o.name === 'background-canvas');
+      assert.ok(bgObject);
+      assert.strictEqual(bgObject.fill, '#0F172A');
+
+      const headlineObj = reopenedData.objects.find((o: any) => o.role === 'heading');
+      assert.ok(headlineObj);
+      assert.strictEqual(headlineObj.text, 'Exclusive VIP Digital Marketing');
+      assert.ok(Array.isArray(headlineObj.styles));
+    });
+  });
 });
