@@ -60,15 +60,30 @@ function ensureCtaIntegrity(
 ) {
   const ctaCopy = extractCtaCopyFromPrompt(userPrompt);
 
-  // 1. Find CTA button shape
+  // 1. Find CTA button shape: look for explicit CTA role or name first
   let ctaRectIndex = objects.findIndex(
     (o) =>
       o.type === 'rect' &&
-      (o.role === 'cta' ||
-        o.name === 'cta-badge' ||
-        o.name === 'cta-button' ||
-        (o.rx >= 14 && o.height <= 85 && o.height >= 38 && o.width >= 120))
+      (o.role === 'cta' || o.name === 'cta-badge' || o.name === 'cta-button')
   );
+
+  // Fallback: look for button-like pill rect near bottom (excluding eyebrow/metric badges)
+  if (ctaRectIndex === -1) {
+    ctaRectIndex = objects.findLastIndex(
+      (o) =>
+        o.type === 'rect' &&
+        o.role !== 'badge' &&
+        o.role !== 'card' &&
+        !o.name?.includes('badge') &&
+        !o.name?.includes('card') &&
+        !o.name?.includes('canvas') &&
+        (o.top || 0) >= 350 &&
+        (o.rx || 0) >= 14 &&
+        o.height <= 85 &&
+        o.height >= 38 &&
+        o.width >= 120
+    );
+  }
 
   const promptRequestsCta =
     !userPrompt ||
@@ -114,9 +129,9 @@ function ensureCtaIntegrity(
     const matchingText = objects.find(
       (o) =>
         o.type === 'textbox' &&
-        (o.role === 'cta' ||
-          o.name === 'cta-text' ||
-          (o.top >= btn.top - 15 &&
+        ((o.role === 'cta' || o.name === 'cta-text')
+          ? (o.top >= btn.top - 60 && o.top <= btn.top + btn.height + 60)
+          : (o.top >= btn.top - 15 &&
             o.top <= btn.top + btn.height + 15 &&
             o.left >= btn.left - 30 &&
             o.left <= btn.left + btn.width + 30))
