@@ -18,6 +18,7 @@ import {
 import { CopilotPlatform, CopilotStyle, DesignConcept, TextTransformType } from '@/lib/ai/studio-copilot-types';
 import { BrandKitDetail, SOCIAL_PRESETS } from '@/lib/studio/fabric-types';
 import { BACKGROUND_REMOVAL_EVALUATION, removeBackgroundClientSide } from '@/lib/studio/background-removal';
+import ConceptThumbnail from '@/components/studio/ConceptThumbnail';
 
 interface AiCopilotPanelProps {
   activeObject: any | null;
@@ -401,12 +402,12 @@ export default function AiCopilotPanel({
                 {generatedConcepts.map((concept, index) => (
                   <div
                     key={concept.id || index}
-                    className="p-3 rounded-xl bg-slate-900 border border-slate-800 hover:border-orange-500/60 transition-all space-y-2 group"
+                    className="p-3 rounded-xl bg-slate-900 border border-slate-800 hover:border-orange-500/60 transition-all space-y-2.5 group"
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <div
-                          className="w-4 h-4 rounded-full border border-slate-700 flex-shrink-0"
+                          className="w-3.5 h-3.5 rounded-full border border-slate-700 flex-shrink-0"
                           style={{ backgroundColor: concept.canvasData.background || '#0F172A' }}
                         />
                         <h4 className="text-xs font-bold text-slate-200">{concept.name}</h4>
@@ -416,13 +417,23 @@ export default function AiCopilotPanel({
                       </span>
                     </div>
 
+                    {/* Interactive Visual Thumbnail Preview */}
+                    <div className="rounded-lg overflow-hidden border border-slate-800/80 bg-slate-950">
+                      <ConceptThumbnail
+                        canvasData={concept.canvasData}
+                        artboardWidth={canvasWidth}
+                        artboardHeight={canvasHeight}
+                        className="w-full aspect-[4/3]"
+                      />
+                    </div>
+
                     <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed">
                       {concept.description}
                     </p>
 
                     <button
                       onClick={() => onApplyConcept(concept)}
-                      className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-orange-600/15 border border-orange-500/30 hover:bg-orange-600 hover:text-white text-orange-400 text-xs font-bold transition-all"
+                      className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-orange-600/15 border border-orange-500/30 hover:bg-orange-600 hover:text-white text-orange-400 text-xs font-bold transition-all shadow-sm"
                     >
                       <span>Apply Concept to Canvas</span>
                       <Check className="w-3.5 h-3.5" />

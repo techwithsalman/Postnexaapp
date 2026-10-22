@@ -14,6 +14,7 @@ import {
 import { buildDesignGenerationPrompt } from '@/lib/ai/studio-copilot-prompts';
 import { parseAndValidateDesignConcepts } from '@/lib/ai/studio-copilot-validator';
 import { PromptToDesignInput } from '@/lib/ai/studio-copilot-types';
+import prisma from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
@@ -93,6 +94,18 @@ export async function POST(req: NextRequest) {
     reservationId = reservation.reservationId;
 
     // 6. Build prompts & execute Gemini API call with bounded timeout + one retry
+    let workspaceMediaAssets: any[] = [];
+    try {
+      workspaceMediaAssets = await prisma.mediaAsset.findMany({
+        where: { workspaceId: session.workspaceId },
+        take: 3,
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, url: true, originalName: true, thumbnailUrl: true },
+      });
+    } catch {
+      // Non-blocking fallback
+    }
+
     const copilotInput: PromptToDesignInput = {
       prompt: prompt.trim(),
       platform,
@@ -101,6 +114,7 @@ export async function POST(req: NextRequest) {
       brandKit,
       targetWidth,
       targetHeight,
+      workspaceMedia: workspaceMediaAssets,
     };
 
     const { systemPrompt, userPrompt } = buildDesignGenerationPrompt(copilotInput);
@@ -151,7 +165,7 @@ export async function POST(req: NextRequest) {
     }
 
     // 7. Parse and validate 3 distinct concepts
-    const concepts = parseAndValidateDesignConcepts(rawOutput, targetWidth, targetHeight);
+    const concepts = parseAndValidateDesignConcepts(rawOutput, targetWidth, targetHeight, prompt);
 
     // 8. Finalize credit charge
     await finalizeAiCreditCharge(

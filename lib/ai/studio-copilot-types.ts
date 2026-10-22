@@ -31,6 +31,15 @@ export interface PromptToDesignInput {
   } | null;
   targetWidth?: number;
   targetHeight?: number;
+  /** Available workspace media assets for real screenshot / logo ingestion */
+  workspaceMedia?: Array<{
+    id: string;
+    url: string;
+    originalName?: string;
+    displayUrl?: string;
+    width?: number;
+    height?: number;
+  }>;
 }
 
 export interface DesignConcept {
@@ -43,6 +52,22 @@ export interface DesignConcept {
     backgroundColor?: string;
     objects: any[];
   };
+  /** Base64 / SVG visual thumbnail preview data for the UI */
+  thumbnailPreview?: string;
+}
+
+export interface AiImageGenerateInput {
+  prompt: string;
+  width?: number;
+  height?: number;
+  style?: string;
+}
+
+export interface AiImageGenerateResult {
+  success: boolean;
+  imageUrl?: string;
+  mediaId?: string;
+  error?: string;
 }
 
 export type TextTransformType =
