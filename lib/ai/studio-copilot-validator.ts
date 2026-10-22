@@ -95,8 +95,8 @@ function ensureCtaIntegrity(
     const textObjects = objects.filter((o) => o.type === 'textbox');
     const lowestText = textObjects.reduce((max, o) => Math.max(max, (o.top || 0) + (o.height || 60)), 360);
     const ctaTop = Math.min(height - 120, Math.max(lowestText + 35, 480));
-    const btnWidth = Math.min(320, width - 160);
-    const btnHeight = 60;
+    const btnWidth = width >= 1000 ? Math.min(440, Math.max(380, width - 160)) : Math.min(320, width - 160);
+    const btnHeight = width >= 1000 ? 78 : 60;
     const btnLeft = 80;
 
     const newBtn = {
@@ -105,8 +105,8 @@ function ensureCtaIntegrity(
       top: ctaTop,
       width: btnWidth,
       height: btnHeight,
-      rx: btnHeight / 2,
-      ry: btnHeight / 2,
+      rx: Math.round(btnHeight / 2),
+      ry: Math.round(btnHeight / 2),
       fill: '#F16A21',
       role: 'cta',
       name: 'cta-badge',
@@ -119,9 +119,20 @@ function ensureCtaIntegrity(
     const btn = objects[ctaRectIndex];
     btn.role = 'cta';
     btn.name = btn.name || 'cta-badge';
+
+    // Upgrade CTA button dimensions for 1080x1080 social graphics
+    if (width >= 1000) {
+      if (btn.width < 340) {
+        btn.width = Math.min(440, Math.max(380, Math.round(btn.width * 1.35)));
+      }
+      if (btn.height < 68) {
+        btn.height = 76;
+      }
+    }
+
     // Ensure button radius looks modern (pill)
     if (!btn.rx || btn.rx < 12) {
-      btn.rx = Math.min(30, Math.round(btn.height / 2));
+      btn.rx = Math.min(40, Math.round(btn.height / 2));
       btn.ry = btn.rx;
     }
 
@@ -139,7 +150,9 @@ function ensureCtaIntegrity(
 
     const buttonFill = btn.fill || '#F16A21';
     const textFill = isColorDark(buttonFill) ? '#FFFFFF' : '#0F172A';
-    const fontSize = Math.min(22, Math.max(16, Math.round(btn.height * 0.36)));
+    const fontSize = width >= 1000
+      ? Math.min(28, Math.max(24, Math.round(btn.height * 0.35)))
+      : Math.min(22, Math.max(16, Math.round(btn.height * 0.36)));
 
     if (matchingText) {
       matchingText.role = 'cta';
@@ -274,9 +287,19 @@ export function parseAndValidateDesignConcepts(
 
       if (type === 'textbox' || type === 'text') {
         const textStr = typeof obj.text === 'string' && obj.text.trim() ? obj.text.trim() : 'Design Headline';
-        const fontSize = Number.isFinite(Number(obj.fontSize))
+        let fontSize = Number.isFinite(Number(obj.fontSize))
           ? Math.min(100, Math.max(14, Math.round(Number(obj.fontSize))))
           : 36;
+
+        // Ensure primary headlines have strong mobile readability on 1080x1080 canvas
+        const isHeading =
+          obj.role === 'heading' ||
+          obj.name === 'headline' ||
+          (fontSize >= 44 && obj.role !== 'cta' && obj.role !== 'badge' && obj.name !== 'cta-text');
+        if (isHeading && width >= 1000) {
+          fontSize = Math.max(74, Math.min(92, fontSize));
+        }
+
         const fontColor = sanitizeHexColor(obj.fill, isColorDark(background) ? '#FFFFFF' : '#0F172A');
 
         sanitizedObjects.push({
@@ -366,7 +389,7 @@ export function parseAndValidateDesignConcepts(
         top: 140,
         width: width - 160,
         text: 'Grow Your Brand with PostNexa',
-        fontSize: 54,
+        fontSize: width >= 1000 ? 78 : 54,
         fontWeight: '800',
         fontFamily: 'Inter',
         fill: isColorDark(background) ? '#FFFFFF' : '#0F172A',

@@ -11,7 +11,7 @@ import {
   finalizeAiCreditCharge,
   getAiCreditBalance,
 } from '@/lib/ai/credits';
-import { buildDesignGenerationPrompt } from '@/lib/ai/studio-copilot-prompts';
+import { buildDesignGenerationPrompt, hasMediaAssetIntent } from '@/lib/ai/studio-copilot-prompts';
 import { parseAndValidateDesignConcepts } from '@/lib/ai/studio-copilot-validator';
 import { PromptToDesignInput } from '@/lib/ai/studio-copilot-types';
 import prisma from '@/lib/prisma';
@@ -93,17 +93,34 @@ export async function POST(req: NextRequest) {
     );
     reservationId = reservation.reservationId;
 
-    // 6. Build prompts & execute Gemini API call with bounded timeout + one retry
+    // 6. Check if prompt explicitly requests user/product assets or screenshots
+    const userRequestsMedia = hasMediaAssetIntent(prompt);
+
     let workspaceMediaAssets: any[] = [];
-    try {
-      workspaceMediaAssets = await prisma.mediaAsset.findMany({
-        where: { workspaceId: session.workspaceId },
-        take: 3,
-        orderBy: { createdAt: 'desc' },
-        select: { id: true, url: true, originalName: true, thumbnailUrl: true },
-      });
-    } catch {
-      // Non-blocking fallback
+    if (userRequestsMedia) {
+      try {
+        const potentialAssets = await prisma.mediaAsset.findMany({
+          where: { workspaceId: session.workspaceId },
+          take: 6,
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, url: true, originalName: true, thumbnailUrl: true },
+        });
+
+        // Filter by relevance keywords
+        const promptLower = prompt.toLowerCase();
+        workspaceMediaAssets = potentialAssets.filter((asset) => {
+          const name = (asset.originalName || '').toLowerCase();
+          if (promptLower.includes('logo') && (name.includes('logo') || name.includes('icon') || name.includes('brand'))) return true;
+          if (promptLower.includes('screenshot') && (name.includes('screenshot') || name.includes('dashboard') || name.includes('screen') || name.includes('app'))) return true;
+          // Exclude clearly irrelevant images (e.g. conference photos, audience) unless explicitly requested
+          if (name.includes('audience') || name.includes('conference') || name.includes('crowd')) {
+            return promptLower.includes('conference') || promptLower.includes('audience') || promptLower.includes('event');
+          }
+          return true;
+        }).slice(0, 2);
+      } catch {
+        // Non-blocking fallback
+      }
     }
 
     const copilotInput: PromptToDesignInput = {

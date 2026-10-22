@@ -5,7 +5,7 @@ import {
   extractCtaCopyFromPrompt,
   isColorDark,
 } from '../lib/ai/studio-copilot-validator';
-import { buildDesignGenerationPrompt } from '../lib/ai/studio-copilot-prompts';
+import { buildDesignGenerationPrompt, hasMediaAssetIntent } from '../lib/ai/studio-copilot-prompts';
 import { getImageProviderStatus, generateAiImage } from '../lib/ai/image-generator';
 
 describe('AI Visual Copilot — Design Quality & CTA Upgrade Suite', () => {
@@ -117,6 +117,52 @@ describe('AI Visual Copilot — Design Quality & CTA Upgrade Suite', () => {
       assert.ok(ctaText, 'Should synthesize missing CTA text');
       assert.strictEqual(ctaText.text, 'Get Started Today');
     });
+
+    test('enforces prominent CTA button dimensions and large font size on 1080x1080 canvases', () => {
+      const rawAiWithSmallCta = JSON.stringify({
+        concepts: [
+          {
+            id: 'c-test-cta-scale',
+            name: 'Hero Tech',
+            description: 'SaaS layout with small CTA button.',
+            canvasData: {
+              background: '#0F172A',
+              objects: [
+                {
+                  type: 'textbox',
+                  left: 80,
+                  top: 140,
+                  width: 800,
+                  text: 'Grow Your Brand with PostNexa',
+                  role: 'heading',
+                },
+                {
+                  type: 'rect',
+                  left: 80,
+                  top: 500,
+                  width: 200,
+                  height: 50,
+                  fill: '#F16A21',
+                  role: 'cta',
+                  name: 'cta-badge',
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+      const validated = parseAndValidateDesignConcepts(rawAiWithSmallCta, 1080, 1080, 'Add a Get Started Today button');
+      const objects = validated[0].canvasData.objects;
+      const ctaRect = objects.find((o) => o.type === 'rect' && o.role === 'cta');
+      const ctaText = objects.find((o) => o.type === 'textbox' && o.role === 'cta');
+
+      assert.ok(ctaRect, 'CTA rect must exist');
+      assert.ok(ctaText, 'CTA text must exist');
+      assert.ok(ctaRect.height >= 72, `CTA button height ${ctaRect.height} must be >= 72px for high impact`);
+      assert.ok(ctaRect.width >= 360, `CTA button width ${ctaRect.width} must be >= 360px for prominent touch target`);
+      assert.ok(ctaText.fontSize >= 24, `CTA text font size ${ctaText.fontSize} must be >= 24px for mobile readability`);
+    });
   });
 
   describe('2. Contrast Calculation & Bounds Clamping', () => {
@@ -128,6 +174,38 @@ describe('AI Visual Copilot — Design Quality & CTA Upgrade Suite', () => {
       assert.strictEqual(isColorDark('#FFFFFF'), false);
       assert.strictEqual(isColorDark('#FFCE38'), false); // Bright yellow is light, requires dark text
       assert.strictEqual(isColorDark('#F8FAFC'), false);
+    });
+
+    test('scales headline typography to >= 74px on 1080x1080 artboards for bold readability', () => {
+      const rawAiWithSmallHeadline = JSON.stringify({
+        concepts: [
+          {
+            id: 'c-test-headline-scale',
+            name: 'Hero Tech',
+            description: 'SaaS layout with 50px headline.',
+            canvasData: {
+              background: '#0F172A',
+              objects: [
+                {
+                  type: 'textbox',
+                  left: 80,
+                  top: 140,
+                  width: 800,
+                  text: 'Grow Your Brand with PostNexa',
+                  fontSize: 50,
+                  role: 'heading',
+                  name: 'headline',
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+      const validated = parseAndValidateDesignConcepts(rawAiWithSmallHeadline, 1080, 1080);
+      const headline = validated[0].canvasData.objects.find((o) => o.role === 'heading');
+      assert.ok(headline, 'Headline must exist');
+      assert.ok(headline.fontSize >= 74, `Headline font size ${headline.fontSize} must be >= 74px on 1080x1080 canvas`);
     });
 
     test('clamps out-of-bounds coordinates to maintain 40px safe margin', () => {
@@ -226,9 +304,21 @@ describe('AI Visual Copilot — Design Quality & CTA Upgrade Suite', () => {
         'System prompt must reference available workspace media'
       );
       assert.ok(
-        promptData.systemPrompt.includes('AVAILABLE WORKSPACE MEDIA ASSETS'),
+        promptData.systemPrompt.includes('WORKSPACE MEDIA ASSETS'),
         'System prompt must include media section'
       );
+    });
+
+    test('strictly filters media assets based on prompt intent', () => {
+      // General marketing prompt should NOT trigger media injection
+      const generalPrompt = 'Create a modern Instagram post for PostNexa using orange, white and dark navy colors. Headline: Grow Your Brand with PostNexa. Add a Get Started Today button. Clean professional design.';
+      assert.strictEqual(hasMediaAssetIntent(generalPrompt), false, 'General marketing prompt must not trigger media injection');
+
+      // Prompts with explicit asset keywords should trigger media inclusion
+      assert.strictEqual(hasMediaAssetIntent('Include our product screenshot'), true);
+      assert.strictEqual(hasMediaAssetIntent('Place our logo in the top right'), true);
+      assert.strictEqual(hasMediaAssetIntent('Add photo of the dashboard app mockup'), true);
+      assert.strictEqual(hasMediaAssetIntent('Design with uploaded image'), true);
     });
   });
 
@@ -241,19 +331,19 @@ describe('AI Visual Copilot — Design Quality & CTA Upgrade Suite', () => {
       });
 
       assert.ok(
-        promptData.systemPrompt.includes('Concept 1 (Modern SaaS Hero & Feature Card)'),
+        promptData.systemPrompt.includes('Concept 1 (SaaS Command Center & Analytics Showcase — Hero Dark)'),
         'Must specify Archetype 1'
       );
       assert.ok(
-        promptData.systemPrompt.includes('Concept 2 (Asymmetric Split Editorial & Product Showcase)'),
+        promptData.systemPrompt.includes('Concept 2 (Multi-Platform Matrix & Feature Authority — Split Editorial Light)'),
         'Must specify Archetype 2'
       );
       assert.ok(
-        promptData.systemPrompt.includes('Concept 3 (Dark Mode Tech Glow with Gradient Accents)'),
+        promptData.systemPrompt.includes('Concept 3 (Dark Mode Tech Glow & Live Stat Cockpit — High-Voltage Dark)'),
         'Must specify Archetype 3'
       );
       assert.ok(
-        promptData.systemPrompt.includes('MANDATORY CTA PAIRING'),
+        promptData.systemPrompt.includes('MANDATORY PROMINENT CTA PAIRING'),
         'Must mandate paired CTA button container and label'
       );
     });
