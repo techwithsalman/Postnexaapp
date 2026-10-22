@@ -66,6 +66,32 @@ export function dataURLtoBlob(dataUrl: string): Blob {
 }
 
 /**
+ * Safely resolves any relative R2 key, media URL, or proxy URL to a valid streaming HTTPS/proxy path
+ */
+export function resolveMediaUrl(urlOrKey: string | null | undefined): string {
+  if (!urlOrKey) return '';
+  const trimmed = urlOrKey.trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:')
+  ) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/api/media/')) {
+    return trimmed;
+  }
+  const cleanKey = trimmed.replace(/^\/+/, '');
+  const encodedPath = cleanKey
+    .split('/')
+    .map(encodeURIComponent)
+    .join('/');
+  return `/api/media/${encodedPath}`;
+}
+
+/**
  * Format bytes to readable string (e.g. 1.2 MB)
  */
 export function formatBytes(bytes: number, decimals: number = 1): string {

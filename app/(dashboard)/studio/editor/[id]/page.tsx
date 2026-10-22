@@ -46,9 +46,10 @@ import TemplatesPanel from '@/components/studio/panels/TemplatesPanel';
 import BrandKitPanel from '@/components/studio/panels/BrandKitPanel';
 import AiCopilotPanel from '@/components/studio/panels/AiCopilotPanel';
 import ExportModal from '@/components/studio/ExportModal';
+import ConfirmModal from '@/components/studio/ConfirmModal';
 
 // Dynamically import FabricCanvas with SSR disabled for Next.js & Cloudflare Worker safety
-const FabricCanvas = dynamic(() => import('@/components/studio/FabricCanvas'), {
+const DynamicFabricCanvas = dynamic(() => import('@/components/studio/FabricCanvas'), {
   ssr: false,
   loading: () => (
     <div className="w-full h-full flex flex-col items-center justify-center bg-slate-950/60 p-8 text-slate-400">
@@ -58,6 +59,36 @@ const FabricCanvas = dynamic(() => import('@/components/studio/FabricCanvas'), {
     </div>
   ),
 });
+
+interface FabricCanvasPropsWithRef {
+  width: number;
+  height: number;
+  initialCanvasData?: any;
+  canvasBg?: string;
+  onSelectionChange?: (activeObject: any | null) => void;
+  onCanvasModified?: (json: any) => void;
+  onLayersChange?: (layers: LayerItem[]) => void;
+  onHistoryChange?: (canUndo: boolean, canRedo: boolean) => void;
+  brandKit?: BrandKitDetail | null;
+  onReady?: (api: FabricCanvasRef) => void;
+}
+
+const FabricCanvas = React.forwardRef<FabricCanvasRef, FabricCanvasPropsWithRef>((props, ref) => {
+  return (
+    <DynamicFabricCanvas
+      {...props}
+      onReady={(api) => {
+        if (typeof ref === 'function') {
+          ref(api);
+        } else if (ref) {
+          (ref as any).current = api;
+        }
+        props.onReady?.(api);
+      }}
+    />
+  );
+});
+FabricCanvas.displayName = 'FabricCanvasWrapper';
 
 interface DesignProjectDetail {
   id: string;
@@ -98,6 +129,21 @@ export default function StudioEditorPage() {
   const [canRedo, setCanRedo] = useState(false);
   const [zoomOption, setZoomOption] = useState<number | 'fit'>('fit');
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+
+  // In-app Confirmation Modal state
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    description: string;
+    confirmLabel?: string;
+    onConfirm: () => void;
+  }>({
+    isOpen: false,
+    title: '',
+    description: '',
+    confirmLabel: 'Confirm & Apply',
+    onConfirm: () => {},
+  });
 
   // Autosave timer ref
   const autosaveTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -167,6 +213,7 @@ export default function StudioEditorPage() {
   // Debounced Autosave to Cloudflare R2 / Neon Database
   const handleCanvasModified = (canvasJSON: any) => {
     setSaveStatus('dirty');
+    setProject((prev) => (prev ? { ...prev, canvasData: JSON.stringify(canvasJSON) } : null));
 
     if (autosaveTimerRef.current) {
       clearTimeout(autosaveTimerRef.current);
@@ -207,62 +254,89 @@ export default function StudioEditorPage() {
   };
 
   // Switch Dimensions Preset
-  const handleSelectPresetDimensions = async (presetKey: string) => {
+  const handleSelectPresetDimensions = (presetKey: string) => {
     const preset = SOCIAL_PRESETS[presetKey];
     if (!preset || !project) return;
 
-    if (!confirm(`Switch dimensions to ${preset.label} (${preset.width}x${preset.height}px)?`)) return;
+    setConfirmModal({
+      isOpen: true,
+      title: 'Switch Social Dimensions',
+      description: `Switch dimensions to ${preset.label} (${preset.width}×${preset.height}px)? All layout elements will be intelligently scaled.`,
+      confirmLabel: 'Resize Canvas',
+      onConfirm: async () => {
+        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+        if (canvasRef.current) {
+          canvasRef.current.resizeCanvas(preset.width, preset.height);
+        }
 
-    if (canvasRef.current) {
-      canvasRef.current.resizeCanvas(preset.width, preset.height);
-    }
+        setProject((prev) =>
+          prev
+            ? {
+                ...prev,
+                width: preset.width,
+                height: preset.height,
+                category: preset.category,
+              }
+            : null
+        );
 
-    setProject({
-      ...project,
-      width: preset.width,
-      height: preset.height,
-      category: preset.category,
+        try {
+          await fetch(`/api/studio/projects/${projectId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              width: preset.width,
+              height: preset.height,
+              category: preset.category,
+            }),
+          });
+        } catch (err) {
+          console.error('Preset dimension change error:', err);
+        }
+      },
     });
-
-    try {
-      await fetch(`/api/studio/projects/${projectId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          width: preset.width,
-          height: preset.height,
-          category: preset.category,
-        }),
-      });
-    } catch (err) {
-      console.error('Preset dimension change error:', err);
-    }
   };
 
   // Apply Pre-made Template Blueprint
-  const handleApplyTemplate = async (tmpl: StudioTemplateDefinition) => {
-    if (!confirm(`Apply "${tmpl.title}"? This will replace your current artboard layout.`)) return;
-
-    if (canvasRef.current && tmpl.canvasData) {
-      await canvasRef.current.loadFromJSON(tmpl.canvasData);
-      const bg = tmpl.canvasData.background || (tmpl.canvasData as any).backgroundColor || '#FFFFFF';
-      setCanvasBg(bg);
-      const currentJSON = canvasRef.current.getCanvasJSON() || tmpl.canvasData;
-      handleCanvasModified(currentJSON);
-    }
+  const handleApplyTemplate = (tmpl: StudioTemplateDefinition) => {
+    setConfirmModal({
+      isOpen: true,
+      title: 'Apply Social Template',
+      description: `Apply "${tmpl.title}"? This will replace your current artboard layout with the selected blueprint.`,
+      confirmLabel: 'Apply Template',
+      onConfirm: async () => {
+        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+        if (canvasRef.current && tmpl.canvasData) {
+          await canvasRef.current.loadFromJSON(tmpl.canvasData);
+          const bg = tmpl.canvasData.background || (tmpl.canvasData as any).backgroundColor || '#FFFFFF';
+          setCanvasBg(bg);
+          const currentJSON = canvasRef.current.getCanvasJSON() || tmpl.canvasData;
+          setProject((prev) => (prev ? { ...prev, canvasData: JSON.stringify(currentJSON) } : null));
+          handleCanvasModified(currentJSON);
+        }
+      },
+    });
   };
 
   // Apply AI Generated Concept
-  const handleApplyConcept = async (concept: DesignConcept) => {
-    if (!confirm(`Apply "${concept.name}" concept? This will load the AI design onto your canvas.`)) return;
-
-    if (canvasRef.current && concept.canvasData) {
-      await canvasRef.current.loadFromJSON(concept.canvasData);
-      const bg = concept.canvasData.background || (concept.canvasData as any).backgroundColor || '#0F172A';
-      setCanvasBg(bg);
-      const currentJSON = canvasRef.current.getCanvasJSON() || concept.canvasData;
-      handleCanvasModified(currentJSON);
-    }
+  const handleApplyConcept = (concept: DesignConcept) => {
+    setConfirmModal({
+      isOpen: true,
+      title: 'Apply AI Design Concept',
+      description: `Apply the "${concept.name}" concept? This will load the AI-generated layout, typography, and colors onto your artboard.`,
+      confirmLabel: 'Apply Concept',
+      onConfirm: async () => {
+        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+        if (canvasRef.current && concept.canvasData) {
+          await canvasRef.current.loadFromJSON(concept.canvasData);
+          const bg = concept.canvasData.background || (concept.canvasData as any).backgroundColor || '#0F172A';
+          setCanvasBg(bg);
+          const currentJSON = canvasRef.current.getCanvasJSON() || concept.canvasData;
+          setProject((prev) => (prev ? { ...prev, canvasData: JSON.stringify(currentJSON) } : null));
+          handleCanvasModified(currentJSON);
+        }
+      },
+    });
   };
 
   // Apply Brand Kit
@@ -508,12 +582,16 @@ export default function StudioEditorPage() {
             width={project.width}
             height={project.height}
             initialCanvasData={project.canvasData}
+            canvasBg={canvasBg}
             onSelectionChange={(obj) => setActiveObject(obj)}
             onCanvasModified={handleCanvasModified}
             onLayersChange={(newLayers) => setLayers(newLayers)}
             onHistoryChange={(u, r) => {
               setCanUndo(u);
               setCanRedo(r);
+            }}
+            onReady={(api) => {
+              canvasRef.current = api;
             }}
             brandKit={brandKit}
           />
@@ -557,6 +635,15 @@ export default function StudioEditorPage() {
           if (!canvasRef.current) return '';
           return canvasRef.current.exportDataURL(fmt, q, m, targetW, targetH);
         }}
+      />
+      {/* IN-APP CONFIRMATION MODAL */}
+      <ConfirmModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        description={confirmModal.description}
+        confirmLabel={confirmModal.confirmLabel}
+        onConfirm={confirmModal.onConfirm}
+        onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>
   );

@@ -85,7 +85,8 @@ export async function GET(req: NextRequest) {
       let playbackUrl = a.thumbnailUrl || a.url;
       // If URL is just an R2 key or relative path, route through edge media proxy
       if (playbackUrl && !playbackUrl.startsWith('http://') && !playbackUrl.startsWith('https://')) {
-        playbackUrl = `/api/media/${encodeURIComponent(playbackUrl)}`;
+        const cleanKey = playbackUrl.replace(/^\/+/, '');
+        playbackUrl = `/api/media/${cleanKey.split('/').map(encodeURIComponent).join('/')}`;
       }
       return {
         ...a,

@@ -12,13 +12,17 @@ declare global {
   var _neonPool: Pool | undefined;
 }
 
-// In standard Node.js environments (local dev / tests), provide WebSocket polyfill to neonConfig
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const ws = require('ws');
-  neonConfig.webSocketConstructor = ws;
-} catch {
-  // Native WebSocket will be used on Cloudflare Workers / Edge
+// In standard Node.js / Edge environments, prefer native globalThis.WebSocket
+if (typeof globalThis.WebSocket !== 'undefined') {
+  neonConfig.webSocketConstructor = globalThis.WebSocket;
+} else {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ws = require('ws');
+    neonConfig.webSocketConstructor = ws;
+  } catch {
+    // Native WebSocket will be used on Cloudflare Workers / Edge
+  }
 }
 
 export function sanitizeDatabaseUrl(raw: string | undefined): string {
@@ -76,8 +80,13 @@ function createPrismaClient(cfStore?: any): PrismaClient {
     if (cfStore || isCloudflare) {
       pool = new Pool({ connectionString });
     } else {
+      // In local dev/Node.js, create pool with reconnect handling and error listener to prevent dead WebSocket socket reuse
       if (!global._neonPool) {
         global._neonPool = new Pool({ connectionString });
+        global._neonPool.on('error', (err: any) => {
+          console.warn('[Neon Pool Connection Reset]', err?.message);
+          global._neonPool = undefined;
+        });
       }
       pool = global._neonPool;
     }

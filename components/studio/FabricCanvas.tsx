@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState, useImperativeHandle, forwardRef } from 'react';
 import { fabric } from 'fabric';
-import { dataURLtoBlob, calculateFitScale, smartResizeCanvasJSON, smartResizeCanvasObjects } from '@/lib/studio/canvas-utils';
+import { dataURLtoBlob, calculateFitScale, smartResizeCanvasJSON, smartResizeCanvasObjects, resolveMediaUrl } from '@/lib/studio/canvas-utils';
 import { LayerItem, BrandKitDetail } from '@/lib/studio/fabric-types';
 import { applyBrandKitToCanvas, insertBrandLogoToCanvas } from '@/lib/studio/brand-applicator';
 
@@ -64,10 +64,12 @@ interface FabricCanvasProps {
   width: number;
   height: number;
   initialCanvasData?: any;
+  canvasBg?: string;
   onSelectionChange?: (activeObject: any | null) => void;
   onCanvasModified?: (json: any) => void;
   onLayersChange?: (layers: LayerItem[]) => void;
   onHistoryChange?: (canUndo: boolean, canRedo: boolean) => void;
+  onReady?: (api: FabricCanvasRef) => void;
   brandKit?: BrandKitDetail | null;
 }
 
@@ -76,10 +78,12 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
     width,
     height,
     initialCanvasData,
+    canvasBg = '#FFFFFF',
     onSelectionChange,
     onCanvasModified,
     onLayersChange,
     onHistoryChange,
+    onReady,
     brandKit,
   },
   ref
@@ -101,6 +105,11 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
 
   // Customize standard Fabric selection controls
   const customizeObjectControls = (obj: fabric.Object) => {
+    if ((obj as any).name === 'background-canvas') {
+      obj.selectable = false;
+      obj.evented = false;
+      return;
+    }
     obj.cornerColor = '#3B82F6';
     obj.cornerStrokeColor = '#1D4ED8';
     obj.cornerStyle = 'circle';
@@ -111,10 +120,10 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
     obj.padding = 6;
   };
 
-  // Extract layers from canvas
+  // Extract layers from canvas (excluding static background rectangle)
   const syncLayers = () => {
     if (!fabricRef.current) return;
-    const objects = fabricRef.current.getObjects();
+    const objects = fabricRef.current.getObjects().filter((obj: any) => obj.name !== 'background-canvas');
     const layerItems: LayerItem[] = objects.map((obj: any, index: number) => {
       let name = obj.name || '';
       if (!name) {
@@ -201,6 +210,12 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
     });
 
     fabricRef.current = canvas;
+    if (canvasElRef.current) {
+      (canvasElRef.current as any).__fabricInstance = canvas;
+    }
+    if (typeof window !== 'undefined') {
+      (window as any).__fabric = canvas;
+    }
 
     // Load initial canvas data if provided
     if (initialCanvasData) {
@@ -375,6 +390,9 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       resizeObserver.disconnect();
+      if (typeof window !== 'undefined' && (window as any).__fabric === canvas) {
+        delete (window as any).__fabric;
+      }
       canvas.dispose();
       fabricRef.current = null;
     };
@@ -434,7 +452,7 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
   };
 
   // Imperative Handle for Parent Components
-  useImperativeHandle(ref, () => ({
+  const canvasApi: FabricCanvasRef = {
     // Add Text Presets
     addText: (preset = 'heading') => {
       const canvas = fabricRef.current;
@@ -573,9 +591,10 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
       const canvas = fabricRef.current;
       if (!canvas || !url) return;
 
+      const resolved = resolveMediaUrl(url);
       return new Promise<void>((resolve, reject) => {
         fabric.Image.fromURL(
-          url,
+          resolved,
           (img) => {
             if (!img) {
               reject(new Error('Failed to load image asset.'));
@@ -621,9 +640,10 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
       const scaleY = active.scaleY;
       const angle = active.angle;
 
+      const resolved = resolveMediaUrl(url);
       return new Promise<void>((resolve, reject) => {
         fabric.Image.fromURL(
-          url,
+          resolved,
           (img) => {
             if (!img) {
               reject(new Error('Failed to load replacement image.'));
@@ -661,11 +681,12 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
     // Background Image
     setBackgroundImage: async (url: string) => {
       const canvas = fabricRef.current;
-      if (!canvas) return;
+      if (!canvas || !url) return;
 
+      const resolved = resolveMediaUrl(url);
       return new Promise<void>((resolve, reject) => {
         fabric.Image.fromURL(
-          url,
+          resolved,
           (img) => {
             if (!img) {
               reject(new Error('Failed to set background image.'));
@@ -839,11 +860,20 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
       const canvas = fabricRef.current;
       if (!canvas) return;
 
+      const previousState = canvas.toJSON(['id', 'name', 'role', 'rx', 'ry', 'selectable']);
+      const previousBg = canvas.backgroundColor;
+
       // Ensure history action flag is active during bulk loading to suppress intermediate history/autosave events
       isHistoryActionRef.current = true;
 
       // Normalize json if string
-      const parsed = typeof json === 'string' ? JSON.parse(json) : JSON.parse(JSON.stringify(json));
+      let parsed: any;
+      try {
+        parsed = typeof json === 'string' ? JSON.parse(json) : JSON.parse(JSON.stringify(json));
+      } catch (parseErr) {
+        isHistoryActionRef.current = false;
+        throw new Error('Invalid JSON provided to canvas loader.');
+      }
 
       // Defensive check: ensure every textbox/text object has a valid styles array to prevent Fabric stylesToArray crash
       if (Array.isArray(parsed?.objects)) {
@@ -876,7 +906,12 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
               resolve();
             } catch (postErr) {
               console.error('[FabricCanvas loadFromJSON callback error]', postErr);
-              resolve();
+              // Rollback to previous valid state
+              canvas.loadFromJSON(previousState, () => {
+                canvas.backgroundColor = previousBg;
+                canvas.renderAll();
+                resolve();
+              });
             } finally {
               isHistoryActionRef.current = false;
             }
@@ -884,7 +919,11 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
         } catch (loadErr) {
           isHistoryActionRef.current = false;
           console.error('[FabricCanvas loadFromJSON error]', loadErr);
-          reject(loadErr);
+          canvas.loadFromJSON(previousState, () => {
+            canvas.backgroundColor = previousBg;
+            canvas.renderAll();
+            reject(loadErr);
+          });
         }
       });
     },
@@ -1022,7 +1061,13 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
         setScale(zoom);
       }
     },
-  }));
+  };
+
+  useImperativeHandle(ref, () => canvasApi, []);
+
+  useEffect(() => {
+    onReady?.(canvasApi);
+  }, []);
 
   return (
     <div
@@ -1037,8 +1082,9 @@ const FabricCanvas = forwardRef<FabricCanvasRef, FabricCanvasProps>(function Fab
           transform: `scale(${scale})`,
           transformOrigin: 'center center',
           transition: 'transform 0.15s ease-out',
+          backgroundColor: canvasBg || '#FFFFFF',
         }}
-        className="shadow-2xl rounded-sm ring-1 ring-slate-800 bg-white"
+        className="shadow-2xl rounded-sm ring-1 ring-slate-800"
       >
         <canvas ref={canvasElRef} width={width} height={height} />
       </div>

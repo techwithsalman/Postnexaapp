@@ -2,6 +2,7 @@
 
 import React, { useState, useRef } from 'react';
 import { Upload, Image as ImageIcon, Search, Loader2, Plus } from 'lucide-react';
+import { resolveMediaUrl } from '@/lib/studio/canvas-utils';
 
 interface UploadsPanelProps {
   onInsertImage: (url: string) => void;
@@ -41,8 +42,9 @@ export default function UploadsPanel({ onInsertImage, workspaceMedia, onRefreshM
 
       onRefreshMedia();
 
-      if (media?.url) {
-        onInsertImage(media.url);
+      const finalUrl = resolveMediaUrl(media?.url || media?.thumbnailUrl || media?.filename);
+      if (finalUrl) {
+        onInsertImage(finalUrl);
       }
     } catch (err: any) {
       console.error('File upload error:', err);
@@ -121,27 +123,30 @@ export default function UploadsPanel({ onInsertImage, workspaceMedia, onRefreshM
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-2 max-h-[380px] overflow-y-auto pr-1">
-            {filteredMedia.map((asset) => (
-              <button
-                key={asset.id}
-                onClick={() => onInsertImage(asset.url)}
-                className="group relative aspect-square rounded-lg overflow-hidden border border-slate-800 bg-slate-900 hover:border-orange-500 transition-all text-left"
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={asset.url}
-                  alt={asset.originalName || 'Asset'}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                  loading="lazy"
-                  crossOrigin="anonymous"
-                />
-                <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center p-2">
-                  <span className="text-[10px] font-bold text-white bg-orange-600 px-2 py-1 rounded flex items-center gap-1">
-                    <Plus className="w-3 h-3" /> Insert
-                  </span>
-                </div>
-              </button>
-            ))}
+            {filteredMedia.map((asset) => {
+              const mediaUrl = resolveMediaUrl(asset.displayUrl || asset.thumbnailUrl || asset.url || asset.filename);
+              return (
+                <button
+                  key={asset.id}
+                  onClick={() => onInsertImage(mediaUrl)}
+                  className="group relative aspect-square rounded-lg overflow-hidden border border-slate-800 bg-slate-900 hover:border-orange-500 transition-all text-left"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={mediaUrl}
+                    alt={asset.originalName || 'Asset'}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                    loading="lazy"
+                    crossOrigin="anonymous"
+                  />
+                  <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center p-2">
+                    <span className="text-[10px] font-bold text-white bg-orange-600 px-2 py-1 rounded flex items-center gap-1">
+                      <Plus className="w-3 h-3" /> Insert
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
