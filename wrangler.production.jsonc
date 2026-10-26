@@ -51,7 +51,7 @@
     "ALLOW_META_LIVE_PUBLISH": "true",
     "INSTAGRAM_LIVE_USERNAME": "postnexa.online",
     "FACEBOOK_LIVE_PAGE_NAME": "Digital Vibes Hub",
-    "SUPER_ADMIN_EMAIL": "postnexa.online@gmail.com,testverify999@postnexa.world",
+    "SUPER_ADMIN_EMAIL": "postnexa.online@gmail.com",
     "AI_ADMIN_ONLY": "true",
     "GEMINI_MODEL": "gemini-flash-lite-latest"
   }
