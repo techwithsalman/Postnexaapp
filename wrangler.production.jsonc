@@ -16,6 +16,9 @@
       "bucket_name": "postnexa-media"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   "routes": [
     {
       "pattern": "app.postnexa.world/*",

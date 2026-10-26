@@ -48,12 +48,14 @@ export interface DesignConcept {
   description: string;
   canvasData: {
     version: string;
-    background: string;
+    background?: string;
     backgroundColor?: string;
     objects: any[];
+    [key: string]: any;
   };
   /** Base64 / SVG visual thumbnail preview data for the UI */
   thumbnailPreview?: string;
+  thumbnailUrl?: string;
 }
 
 export interface AiImageGenerateInput {
@@ -68,6 +70,29 @@ export interface AiImageGenerateResult {
   imageUrl?: string;
   mediaId?: string;
   error?: string;
+}
+
+export type VipAspectRatio = '1:1' | '4:5' | '9:16' | '16:9';
+export type VipQualityTier = 'flash' | 'pro';
+
+export interface VipImageGenerateInput {
+  prompt: string;
+  aspectRatio?: VipAspectRatio;
+  qualityTier?: VipQualityTier;
+  logoBase64?: string;
+  logoMimeType?: string;
+  workspaceId?: string;
+  userId?: string;
+}
+
+export interface VipImageGenerateResult {
+  success: boolean;
+  imageUrl?: string;
+  mediaAssetId?: string;
+  aspectRatio?: VipAspectRatio;
+  modelUsed?: string;
+  error?: string;
+  gated?: boolean;
 }
 
 export type TextTransformType =

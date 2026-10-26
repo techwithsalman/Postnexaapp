@@ -6,7 +6,12 @@ import {
   isColorDark,
 } from '../lib/ai/studio-copilot-validator';
 import { buildDesignGenerationPrompt, hasMediaAssetIntent } from '../lib/ai/studio-copilot-prompts';
-import { getImageProviderStatus, generateAiImage } from '../lib/ai/image-generator';
+import {
+  getImageProviderStatus,
+  generateAiImage,
+  generateGeminiRasterImage,
+  GEMINI_IMAGE_MODELS,
+} from '../lib/ai/image-generator';
 
 describe('AI Visual Copilot — Design Quality & CTA Upgrade Suite', () => {
   describe('1. CTA Text Extraction & Integrity Synthesis', () => {
@@ -349,16 +354,31 @@ describe('AI Visual Copilot — Design Quality & CTA Upgrade Suite', () => {
     });
   });
 
-  describe('5. Optional AI Image Generation Gating & Safety', () => {
-    test('returns accurate provider pricing and status', () => {
+  describe('5. VIP AI Image Generation Tiers, Gating & Safety', () => {
+    test('returns accurate Gemini image provider configuration and pricing tiers', () => {
       const status = getImageProviderStatus();
-      assert.strictEqual(status.provider, 'Cloudflare Workers AI');
-      assert.ok(status.model.includes('flux-1-schnell'));
-      assert.strictEqual(status.estimatedCostPerImage, '$0.003 (approx. 1,100 Neurons)');
-      assert.ok(status.freeTierStatus.includes('10,000 Neurons/day free allocation'));
+      assert.strictEqual(status.provider, 'Google Gemini Image API');
+      assert.strictEqual(status.defaultModel, GEMINI_IMAGE_MODELS.FLASH);
+      assert.strictEqual(status.vipModel, GEMINI_IMAGE_MODELS.PRO);
+      assert.ok(status.models.flash.costPerImage.includes('$0.067'));
+      assert.ok(status.models.pro.costPerImage.includes('$0.134'));
+      assert.strictEqual(status.models.flash.credits, 3);
+      assert.strictEqual(status.models.pro.credits, 6);
+      assert.deepStrictEqual(status.supportedAspectRatios, ['1:1', '4:5', '9:16', '16:9']);
     });
 
-    test('strictly blocks paid generation when ENABLE_AI_IMAGE_GENERATION is false', async () => {
+    test('strictly blocks paid Gemini image generation when ENABLE_AI_IMAGE_GENERATION is false', async () => {
+      const result = await generateGeminiRasterImage({
+        prompt: 'Modern Instagram marketing poster for PostNexa',
+        aspectRatio: '1:1',
+        qualityTier: 'flash',
+      });
+      assert.strictEqual(result.success, false);
+      assert.strictEqual(result.gated, true);
+      assert.ok(result.error?.includes('ENABLE_AI_IMAGE_GENERATION=true'));
+    });
+
+    test('strictly blocks legacy generation when ENABLE_AI_IMAGE_GENERATION is false', async () => {
       const result = await generateAiImage({ prompt: 'A futuristic holographic SaaS dashboard' });
       assert.strictEqual(result.success, false);
       assert.ok(result.error?.includes('ENABLE_AI_IMAGE_GENERATION=true'));

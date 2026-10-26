@@ -528,6 +528,7 @@ export default function StudioEditorPage() {
                 onApplyConcept={handleApplyConcept}
                 onUpdateText={(newText) => canvasRef.current?.updateActiveObject({ text: newText })}
                 onReplaceImage={(newUrl) => canvasRef.current?.replaceActiveImage(newUrl)}
+                onInsertImage={(newUrl) => canvasRef.current?.addImage(newUrl)}
                 brandKit={brandKit}
                 currentPlatform={project.category}
                 canvasWidth={project.width}
