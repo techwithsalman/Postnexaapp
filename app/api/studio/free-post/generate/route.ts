@@ -9,6 +9,7 @@ import {
   reserveCloudflareAiQuotaSlot,
   releaseCloudflareAiReservation,
   finalizeCloudflareAiCharge,
+  recordCloudflareUpstreamExhaustion,
   generateCloudflareBackdrop,
   synthesizeHybridFabricLayout,
   CLOUDFLARE_NEURON_LIMITS,
@@ -41,7 +42,7 @@ export async function GET() {
       );
     }
 
-    const status = await getCloudflareAiQuotaStatus(session.workspaceId);
+    const status = await getCloudflareAiQuotaStatus();
     return NextResponse.json({
       success: true,
       provider: 'Cloudflare Workers AI',
@@ -120,7 +121,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error: reservation.error || 'Daily Free Cloudflare AI Quota Reached.',
-          code: 'CF_AI_QUOTA_EXHAUSTED',
+          code: reservation.quota?.isUpstreamExhausted
+            ? 'CF_UPSTREAM_QUOTA_EXHAUSTED'
+            : 'CF_AI_QUOTA_EXHAUSTED',
+          isUpstreamExhausted: !!reservation.quota?.isUpstreamExhausted,
           quota: reservation.quota,
         },
         { status: 429 }
@@ -136,9 +140,36 @@ export async function POST(req: NextRequest) {
     });
 
     if (!result.success || !result.imageBuffer) {
-      // Release reservation on generation failure
+      // If upstream Cloudflare returned HTTP 429 / 4006 quota exhaustion
+      if (result.isUpstreamExhausted) {
+        await recordCloudflareUpstreamExhaustion(
+          session.workspaceId,
+          session.userId,
+          result.error
+        );
+
+        // Release the reservation since Cloudflare rejected prior to inference
+        if (reservationId) {
+          await releaseCloudflareAiReservation(reservationId);
+          reservationId = null;
+        }
+
+        const updatedQuota = await getCloudflareAiQuotaStatus();
+        return NextResponse.json(
+          {
+            error: "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC.",
+            code: 'CF_UPSTREAM_QUOTA_EXHAUSTED',
+            isUpstreamExhausted: true,
+            quota: updatedQuota,
+          },
+          { status: 429 }
+        );
+      }
+
+      // Other generation failure prior to inference: release reservation
       if (reservationId) {
         await releaseCloudflareAiReservation(reservationId);
+        reservationId = null;
       }
       return NextResponse.json(
         { error: result.error || 'Failed to generate visual backdrop with Cloudflare Workers AI.' },
@@ -146,7 +177,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 5. Upload backdrop to Cloudflare R2 / storage
+    // 5. Finalize confirmed quota record immediately upon successful inference
+    // This guarantees that subsequent storage/R2 network issues never undercount consumed neurons.
+    if (reservationId) {
+      await finalizeCloudflareAiCharge(
+        reservationId,
+        result.modelUsed || modelChoice,
+        result.neuronsUsed || 2370,
+        result.durationMs || 0,
+        aspectRatio
+      );
+      reservationId = null; // Cleared so catch block won't delete/refund an already consumed model execution
+    }
+
+    // 6. Upload backdrop to Cloudflare R2 / storage
     const fileName = `cf-free-post-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.png`;
     const uploadRes = await uploadMediaAsset(
       session.workspaceId,
@@ -155,7 +199,7 @@ export async function POST(req: NextRequest) {
       'image/png'
     );
 
-    // 6. Register in workspace MediaAsset database
+    // 7. Register in workspace MediaAsset database
     const mediaAsset = await prisma.mediaAsset.create({
       data: {
         workspaceId: session.workspaceId,
@@ -168,22 +212,11 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // 7. Finalize confirmed quota record
-    if (reservationId) {
-      await finalizeCloudflareAiCharge(
-        reservationId,
-        result.modelUsed || modelChoice,
-        result.neuronsUsed || 2370,
-        result.durationMs || 0,
-        aspectRatio
-      );
-    }
-
     // 8. Synthesize 100% exact, editable Fabric.js schema with AI backdrop + text layers
     const fabricSchema = synthesizeHybridFabricLayout(uploadRes.url, prompt.trim(), aspectRatio);
 
-    // 9. Fetch updated quota
-    const updatedQuota = await getCloudflareAiQuotaStatus(session.workspaceId);
+    // 9. Fetch updated quota across all workspaces
+    const updatedQuota = await getCloudflareAiQuotaStatus();
 
     return NextResponse.json({
       success: true,

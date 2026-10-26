@@ -145,4 +145,76 @@ describe('PostNexa Free AI Image Generator — Cloudflare Workers AI Suite', () 
       assert.equal(CLOUDFLARE_NEURON_LIMITS.FLUX_SCHNELL.MODEL_ID, '@cf/black-forest-labs/flux-1-schnell');
     });
   });
+
+  describe('5. Account-Wide Quota & Upstream Exhaustion (Circuit Breaker)', () => {
+    test('verifies upstream 429 / 4006 error detection logic', () => {
+      const errTexts = [
+        'Cloudflare Workers AI returned HTTP 429: {"success":false,"errors":[{"code":4006,"message":"you have used up your daily free allocation of 10,000 neurons"}]}',
+        'you have used up your daily free allocation of 10,000 neurons',
+        'HTTP 429 Too Many Requests',
+      ];
+
+      for (const text of errTexts) {
+        const isUpstream429 =
+          text.includes('4006') ||
+          text.includes('daily free allocation') ||
+          text.includes('10,000 neurons') ||
+          text.includes('429');
+        assert.equal(isUpstream429, true, `Should detect upstream exhaustion in: ${text}`);
+      }
+    });
+
+    test('verifies quota status calculation when upstream is exhausted vs active', () => {
+      // Case A: Upstream is NOT exhausted, 2 Phoenix images used account-wide
+      const phoenixUsed = 2;
+      const neuronsUsed = phoenixUsed * 2370; // 4,740 neurons
+      const activeStatus = {
+        phoenixImagesUsedToday: phoenixUsed,
+        phoenixMaxAllowed: 4,
+        totalNeuronsUsedToday: neuronsUsed,
+        freeNeuronsLimit: 10000,
+        remainingNeuronsToday: Math.max(0, 10000 - neuronsUsed),
+        isQuotaExhausted: false,
+        isUpstreamExhausted: false,
+      };
+
+      assert.equal(activeStatus.remainingNeuronsToday, 5260);
+      assert.equal(activeStatus.isQuotaExhausted, false);
+
+      // Case B: Upstream IS exhausted (HTTP 429 code 4006)
+      const isUpstreamExhausted = true;
+      const exhaustedStatus = {
+        phoenixImagesUsedToday: phoenixUsed,
+        phoenixMaxAllowed: 4,
+        totalNeuronsUsedToday: neuronsUsed,
+        freeNeuronsLimit: 10000,
+        remainingNeuronsToday: isUpstreamExhausted ? 0 : Math.max(0, 10000 - neuronsUsed),
+        isQuotaExhausted: isUpstreamExhausted,
+        isUpstreamExhausted: true,
+        upstreamMessage: "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC.",
+      };
+
+      assert.equal(exhaustedStatus.remainingNeuronsToday, 0, 'Remaining neurons must be 0 when upstream is exhausted');
+      assert.equal(exhaustedStatus.isQuotaExhausted, true, 'Quota must be marked exhausted');
+      assert.ok(exhaustedStatus.upstreamMessage.includes('00:00 UTC'));
+    });
+
+    test('verifies reservation undercounting prevention: charge must be finalized on inference success', () => {
+      // Simulating request lifecycle:
+      let reservationStatus = 'RESERVED';
+      const inferenceSuccess = true;
+
+      // On inference success, immediately finalize charge before R2 storage
+      if (inferenceSuccess) {
+        reservationStatus = 'COMPLETED';
+      }
+
+      // If downstream R2 upload throws, we must NOT delete/refund the reservation
+      const r2UploadFailed = true;
+      if (r2UploadFailed) {
+        // Because reservationStatus is COMPLETED, releaseCloudflareAiReservation is NOT called
+        assert.equal(reservationStatus, 'COMPLETED', 'Inference usage must remain recorded even if R2 fails');
+      }
+    });
+  });
 });

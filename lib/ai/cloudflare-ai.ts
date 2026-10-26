@@ -47,34 +47,89 @@ export interface CloudflareAiQuotaStatus {
   freeNeuronsLimit: number;
   remainingNeuronsToday: number;
   isQuotaExhausted: boolean;
+  isUpstreamExhausted: boolean;
+  upstreamMessage?: string;
   resetsAtUtc: string;
 }
 
 /**
- * Returns the current daily free tier neuron usage and remaining quota for Cloudflare Workers AI
+ * Records an account-wide upstream exhaustion marker in activityLog when Cloudflare
+ * returns HTTP 429 (Error 4006: daily free allocation of 10,000 neurons exhausted).
+ * This persists until the next UTC midnight reset (00:00:00 UTC).
  */
-export async function getCloudflareAiQuotaStatus(workspaceId?: string): Promise<CloudflareAiQuotaStatus> {
+export async function recordCloudflareUpstreamExhaustion(
+  workspaceId?: string,
+  userId?: string,
+  details?: string
+): Promise<void> {
   const startOfDay = getStartOfUtcDay();
   const nextDay = new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000);
 
-  let logs: { details: string | null; metadata: string | null }[] = [];
   try {
+    // Avoid duplicate markers within the same day
+    const existing = await prisma.activityLog.findFirst({
+      where: {
+        action: 'CF_AI_UPSTREAM_EXHAUSTED',
+        createdAt: { gte: startOfDay },
+      },
+    });
+
+    if (!existing) {
+      await prisma.activityLog.create({
+        data: {
+          workspaceId: workspaceId && workspaceId !== 'system' ? workspaceId : null,
+          userId: userId && userId !== 'system' ? userId : null,
+          actorUserId: userId && userId !== 'system' ? userId : null,
+          action: 'CF_AI_UPSTREAM_EXHAUSTED',
+          details: details ? details.slice(0, 255) : 'Cloudflare HTTP 429 / code 4006: daily free allocation of 10,000 neurons exhausted',
+          metadata: JSON.stringify({
+            code: 4006,
+            status: 'UPSTREAM_EXHAUSTED',
+            exhaustedAt: new Date().toISOString(),
+            resetsAtUtc: nextDay.toISOString(),
+          }),
+        },
+      });
+      console.warn('[CF Workers AI] Upstream 10,000 neuron daily quota exhaustion recorded in DB.');
+    }
+  } catch (err) {
+    console.warn('[CF Upstream Exhaustion Marker Warning]', err);
+  }
+}
+
+/**
+ * Returns the current daily free tier neuron usage and remaining quota for Cloudflare Workers AI.
+ * Note: Cloudflare Workers AI free allowance is strictly ACCOUNT-WIDE (10,000 neurons/day across
+ * all workspaces and workers). This method aggregates account-wide usage to prevent misleading counters.
+ */
+export async function getCloudflareAiQuotaStatus(_workspaceId?: string): Promise<CloudflareAiQuotaStatus> {
+  const startOfDay = getStartOfUtcDay();
+  const nextDay = new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000);
+
+  let logs: { action: string; details: string | null; metadata: string | null }[] = [];
+  try {
+    // Query account-wide across ALL workspaces for today's UTC boundary
     logs = await prisma.activityLog.findMany({
       where: {
-        action: 'CF_AI_IMAGE_GENERATION',
+        action: { in: ['CF_AI_IMAGE_GENERATION', 'CF_AI_RESERVATION', 'CF_AI_UPSTREAM_EXHAUSTED'] },
         createdAt: { gte: startOfDay },
-        ...(workspaceId ? { workspaceId } : {}),
       },
-      select: { details: true, metadata: true },
+      select: { action: true, details: true, metadata: true },
     });
   } catch (err) {
     console.warn('[CF AI Quota] Failed to query activityLog, fallback to zero usage:', err);
   }
 
+  // Check if an upstream exhaustion event occurred today (HTTP 429 code 4006 from Cloudflare)
+  const upstreamExhaustedLog = logs.find((l) => l.action === 'CF_AI_UPSTREAM_EXHAUSTED');
+  const isUpstreamExhausted = !!upstreamExhaustedLog;
+
   let totalNeuronsUsedToday = 0;
   let phoenixImagesUsedToday = 0;
 
   for (const log of logs) {
+    if (log.action === 'CF_AI_UPSTREAM_EXHAUSTED') continue;
+
     const isPhoenix =
       log.details?.includes('phoenix') ||
       log.metadata?.includes('phoenix') ||
@@ -90,8 +145,11 @@ export async function getCloudflareAiQuotaStatus(workspaceId?: string): Promise<
 
   const freeNeuronsLimit = CLOUDFLARE_NEURON_LIMITS.FREE_NEURONS_PER_DAY;
   const phoenixMaxAllowed = CLOUDFLARE_NEURON_LIMITS.LEONARDO_PHOENIX.MAX_FREE_IMAGES_PER_DAY;
-  const isQuotaExhausted = phoenixImagesUsedToday >= phoenixMaxAllowed || totalNeuronsUsedToday >= 9480;
-  const remainingNeuronsToday = Math.max(0, freeNeuronsLimit - totalNeuronsUsedToday);
+  
+  // If upstream is exhausted, remaining neurons are 0 and quota is marked exhausted
+  const isQuotaExhausted =
+    isUpstreamExhausted || phoenixImagesUsedToday >= phoenixMaxAllowed || totalNeuronsUsedToday >= 9480;
+  const remainingNeuronsToday = isUpstreamExhausted ? 0 : Math.max(0, freeNeuronsLimit - totalNeuronsUsedToday);
 
   return {
     phoenixImagesUsedToday,
@@ -100,6 +158,10 @@ export async function getCloudflareAiQuotaStatus(workspaceId?: string): Promise<
     freeNeuronsLimit,
     remainingNeuronsToday,
     isQuotaExhausted,
+    isUpstreamExhausted,
+    upstreamMessage: isUpstreamExhausted
+      ? "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC."
+      : undefined,
     resetsAtUtc: nextDay.toISOString(),
   };
 }
@@ -128,16 +190,20 @@ export async function reserveCloudflareAiQuotaSlot(
       const startOfDay = getStartOfUtcDay();
       const logs = await tx.activityLog.findMany({
         where: {
-          action: { in: ['CF_AI_IMAGE_GENERATION', 'CF_AI_RESERVATION'] },
+          action: { in: ['CF_AI_IMAGE_GENERATION', 'CF_AI_RESERVATION', 'CF_AI_UPSTREAM_EXHAUSTED'] },
           createdAt: { gte: startOfDay },
         },
-        select: { details: true, metadata: true },
+        select: { action: true, details: true, metadata: true },
       });
+
+      const upstreamLog = logs.find((l: any) => l.action === 'CF_AI_UPSTREAM_EXHAUSTED');
+      const isUpstreamExhausted = !!upstreamLog;
 
       let totalNeurons = 0;
       let phoenixImages = 0;
 
       for (const log of logs) {
+        if (log.action === 'CF_AI_UPSTREAM_EXHAUSTED') continue;
         const p = log.details?.includes('phoenix') || log.metadata?.includes('phoenix');
         if (p) {
           phoenixImages++;
@@ -152,10 +218,22 @@ export async function reserveCloudflareAiQuotaSlot(
         phoenixMaxAllowed: 4,
         totalNeuronsUsedToday: totalNeurons,
         freeNeuronsLimit: 10000,
-        remainingNeuronsToday: Math.max(0, 10000 - totalNeurons),
-        isQuotaExhausted: phoenixImages >= 4 || totalNeurons >= 9480,
+        remainingNeuronsToday: isUpstreamExhausted ? 0 : Math.max(0, 10000 - totalNeurons),
+        isQuotaExhausted: isUpstreamExhausted || phoenixImages >= 4 || totalNeurons >= 9480,
+        isUpstreamExhausted,
+        upstreamMessage: isUpstreamExhausted
+          ? "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC."
+          : undefined,
         resetsAtUtc: new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000).toISOString(),
       };
+
+      if (isUpstreamExhausted) {
+        return {
+          success: false,
+          quota: quotaStatus,
+          error: "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC.",
+        };
+      }
 
       if (quotaStatus.isQuotaExhausted || (isPhoenix && phoenixImages >= 4) || (totalNeurons + neurons > 10000)) {
         return {
@@ -303,6 +381,7 @@ export interface CloudflareBackdropResult {
   imageBuffer?: Buffer;
   mimeType?: string;
   error?: string;
+  isUpstreamExhausted?: boolean;
   neuronsUsed?: number;
   modelUsed?: string;
   aspectRatio?: VipAspectRatio;
@@ -398,6 +477,19 @@ export async function generateCloudflareBackdrop(
       };
     } catch (edgeErr: any) {
       console.warn('[CF Workers AI Edge Error]', edgeErr);
+      const edgeErrMsg = edgeErr?.message || String(edgeErr);
+      if (
+        edgeErrMsg.includes('4006') ||
+        edgeErrMsg.includes('daily free allocation') ||
+        edgeErrMsg.includes('10,000 neurons') ||
+        edgeErrMsg.includes('429')
+      ) {
+        return {
+          success: false,
+          isUpstreamExhausted: true,
+          error: "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC.",
+        };
+      }
     }
   }
 
@@ -429,6 +521,20 @@ export async function generateCloudflareBackdrop(
 
     if (!res.ok) {
       const errText = await res.text();
+      const isUpstream429 =
+        res.status === 429 ||
+        errText.includes('4006') ||
+        errText.includes('daily free allocation') ||
+        errText.includes('10,000 neurons');
+
+      if (isUpstream429) {
+        return {
+          success: false,
+          isUpstreamExhausted: true,
+          error: "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC.",
+        };
+      }
+
       return {
         success: false,
         error: `Cloudflare Workers AI returned HTTP ${res.status}: ${errText.slice(0, 300)}`,
@@ -458,9 +564,19 @@ export async function generateCloudflareBackdrop(
       durationMs: Date.now() - start,
     };
   } catch (err: any) {
+    const msg = err?.message || String(err);
+    const isUpstream429 =
+      msg.includes('4006') ||
+      msg.includes('daily free allocation') ||
+      msg.includes('10,000 neurons') ||
+      msg.includes('429');
+
     return {
       success: false,
-      error: err.message || 'Failed to call Cloudflare Workers AI REST API.',
+      isUpstreamExhausted: isUpstream429,
+      error: isUpstream429
+        ? "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC."
+        : (err.message || 'Failed to call Cloudflare Workers AI REST API.'),
     };
   }
 }

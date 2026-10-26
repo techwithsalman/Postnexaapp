@@ -75,6 +75,8 @@ export default function AiCopilotPanel({
     freeNeuronsLimit: number;
     remainingNeuronsToday: number;
     isQuotaExhausted: boolean;
+    isUpstreamExhausted?: boolean;
+    upstreamMessage?: string;
   }>({
     phoenixImagesUsedToday: 0,
     phoenixMaxAllowed: 4,
@@ -82,6 +84,7 @@ export default function AiCopilotPanel({
     freeNeuronsLimit: 10000,
     remainingNeuronsToday: 10000,
     isQuotaExhausted: false,
+    isUpstreamExhausted: false,
   });
   const [isGeneratingFree, setIsGeneratingFree] = useState(false);
   const [freeError, setFreeError] = useState<string | null>(null);
@@ -115,6 +118,8 @@ export default function AiCopilotPanel({
             freeNeuronsLimit: data.freeNeuronsLimit || 10000,
             remainingNeuronsToday: data.remainingNeuronsToday ?? 10000,
             isQuotaExhausted: !!data.isQuotaExhausted,
+            isUpstreamExhausted: !!data.isUpstreamExhausted,
+            upstreamMessage: data.upstreamMessage,
           });
         } else if (data?.isRestricted || data?.code === 'FEATURE_RESTRICTED_SUPER_ADMIN_ONLY') {
           setIsFreeAdminRestricted(true);
@@ -221,6 +226,31 @@ export default function AiCopilotPanel({
         if (res.status === 403 || data.code === 'FEATURE_RESTRICTED_SUPER_ADMIN_ONLY') {
           setIsFreeAdminRestricted(true);
         }
+        if (res.status === 429 || data.code === 'CF_UPSTREAM_QUOTA_EXHAUSTED' || data.isUpstreamExhausted) {
+          if (data.quota) {
+            setFreeQuota({
+              phoenixImagesUsedToday: data.quota.phoenixImagesUsedToday || 0,
+              phoenixMaxAllowed: data.quota.phoenixMaxAllowed || 4,
+              totalNeuronsUsedToday: data.quota.totalNeuronsUsedToday || 0,
+              freeNeuronsLimit: data.quota.freeNeuronsLimit || 10000,
+              remainingNeuronsToday: 0,
+              isQuotaExhausted: true,
+              isUpstreamExhausted: true,
+              upstreamMessage:
+                data.quota.upstreamMessage ||
+                "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC.",
+            });
+          } else {
+            setFreeQuota((prev) => ({
+              ...prev,
+              remainingNeuronsToday: 0,
+              isQuotaExhausted: true,
+              isUpstreamExhausted: true,
+              upstreamMessage:
+                "Cloudflare's free AI quota is exhausted. Please try again after the daily reset at 00:00 UTC.",
+            }));
+          }
+        }
         throw new Error(data.error || 'Failed to generate Free AI image.');
       }
 
@@ -241,6 +271,8 @@ export default function AiCopilotPanel({
           freeNeuronsLimit: data.quota.freeNeuronsLimit || 10000,
           remainingNeuronsToday: data.quota.remainingNeuronsToday ?? 10000,
           isQuotaExhausted: !!data.quota.isQuotaExhausted,
+          isUpstreamExhausted: !!data.quota.isUpstreamExhausted,
+          upstreamMessage: data.quota.upstreamMessage,
         });
       }
     } catch (err: any) {
@@ -606,37 +638,61 @@ export default function AiCopilotPanel({
                     <Zap className="w-3.5 h-3.5 text-amber-400" />
                     <span>Cloudflare Free Daily Allowance</span>
                   </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold">
-                    0 Credits • 100% Free
-                  </span>
+                  {freeQuota.isUpstreamExhausted ? (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-red-500/10 text-red-400 border border-red-500/20 font-bold">
+                      Quota Exhausted
+                    </span>
+                  ) : (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold">
+                      0 Credits • 100% Free
+                    </span>
+                  )}
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
-                    <span>
-                      {freeModelChoice === 'leonardo-phoenix'
-                        ? `${freeQuota.phoenixImagesUsedToday} / ${freeQuota.phoenixMaxAllowed} Leonardo Images today`
-                        : `${freeQuota.totalNeuronsUsedToday} / ${freeQuota.freeNeuronsLimit} Neurons used`}
-                    </span>
-                    <span className="font-semibold text-slate-300">
-                      {Math.max(0, freeQuota.phoenixMaxAllowed - freeQuota.phoenixImagesUsedToday)} free remaining
-                    </span>
+                {freeQuota.isUpstreamExhausted ? (
+                  <div className="p-2.5 bg-red-500/10 border border-red-500/30 rounded-lg text-[11px] text-red-300 leading-snug flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold text-red-200">Cloudflare's free AI quota is exhausted.</div>
+                      <div className="text-[10px] text-red-400/90 mt-0.5">
+                        Please try again after the daily reset at 00:00 UTC. Paid overage is strictly blocked.
+                      </div>
+                    </div>
                   </div>
-                  {/* Progress Bar */}
-                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-500 ${
-                        freeQuota.isQuotaExhausted ? 'bg-red-500' : 'bg-gradient-to-r from-emerald-500 to-amber-500'
-                      }`}
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          (freeQuota.phoenixImagesUsedToday / freeQuota.phoenixMaxAllowed) * 100
-                        )}%`,
-                      }}
-                    />
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span>
+                        {freeModelChoice === 'leonardo-phoenix'
+                          ? `Account: ${freeQuota.phoenixImagesUsedToday} / ${freeQuota.phoenixMaxAllowed} Leonardo Images today`
+                          : `Account: ${freeQuota.totalNeuronsUsedToday} / ${freeQuota.freeNeuronsLimit} Neurons used`}
+                      </span>
+                      <span className="font-semibold text-slate-300">
+                        {freeQuota.isQuotaExhausted
+                          ? '0 free remaining'
+                          : `${Math.max(0, freeQuota.phoenixMaxAllowed - freeQuota.phoenixImagesUsedToday)} free remaining (est.)`}
+                      </span>
+                    </div>
+                    {/* Progress Bar */}
+                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-500 ${
+                          freeQuota.isQuotaExhausted ? 'bg-red-500' : 'bg-gradient-to-r from-emerald-500 to-amber-500'
+                        }`}
+                        style={{
+                          width: `${
+                            freeQuota.isQuotaExhausted
+                              ? 100
+                              : Math.min(
+                                  100,
+                                  (freeQuota.phoenixImagesUsedToday / freeQuota.phoenixMaxAllowed) * 100
+                                )
+                          }%`,
+                        }}
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <div className="text-[10px] text-slate-400 flex items-center justify-between pt-0.5 border-t border-slate-800/80">
                   <span>Resets daily at 00:00 UTC</span>
@@ -769,7 +825,13 @@ export default function AiCopilotPanel({
               <button
                 type="button"
                 onClick={handleGenerateFreePost}
-                disabled={isGeneratingFree || !vipPrompt.trim() || freeQuota.isQuotaExhausted || isFreeAdminRestricted}
+                disabled={
+                  isGeneratingFree ||
+                  !vipPrompt.trim() ||
+                  freeQuota.isQuotaExhausted ||
+                  freeQuota.isUpstreamExhausted ||
+                  isFreeAdminRestricted
+                }
                 className="w-full py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-orange-500 via-orange-600 to-amber-600 hover:from-orange-400 hover:to-amber-500 text-white shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isGeneratingFree ? (
@@ -781,6 +843,11 @@ export default function AiCopilotPanel({
                   <>
                     <ShieldAlert className="w-4 h-4 text-amber-300" />
                     <span>Restricted to Super Admin During Rollout</span>
+                  </>
+                ) : freeQuota.isUpstreamExhausted ? (
+                  <>
+                    <AlertCircle className="w-4 h-4 text-red-300" />
+                    <span>Cloudflare Free Quota Exhausted (Resets at 00:00 UTC)</span>
                   </>
                 ) : freeQuota.isQuotaExhausted ? (
                   <>
