@@ -257,6 +257,19 @@ function resolveCloudflareCredentials(): { token: string; accountId: string } | 
     } catch {}
   }
 
+  if (!envToken) {
+    try {
+      const g = globalThis as any;
+      const cfSymbol = Symbol.for('__cloudflare-context__');
+      const cfContext = g[cfSymbol] || g.__cf_context__;
+      if (cfContext?.env?.CLOUDFLARE_API_TOKEN) {
+        envToken = cfContext.env.CLOUDFLARE_API_TOKEN;
+      } else if (g.env?.CLOUDFLARE_API_TOKEN) {
+        envToken = g.env.CLOUDFLARE_API_TOKEN;
+      }
+    } catch {}
+  }
+
   if (envToken) {
     return { token: envToken, accountId: envAccountId };
   }
@@ -347,6 +360,19 @@ export async function generateCloudflareBackdrop(
       const ctx = getCloudflareContext();
       if (ctx?.env?.AI) {
         cfAi = ctx.env.AI;
+      }
+    } catch {}
+  }
+
+  if (!cfAi) {
+    try {
+      const g = globalThis as any;
+      const cfSymbol = Symbol.for('__cloudflare-context__');
+      const cfContext = g[cfSymbol] || g.__cf_context__;
+      if (cfContext?.env?.AI) {
+        cfAi = cfContext.env.AI;
+      } else if (g.env?.AI) {
+        cfAi = g.env.AI;
       }
     } catch {}
   }
