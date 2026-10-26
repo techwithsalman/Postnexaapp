@@ -64,8 +64,13 @@ export async function getPrimaryWorkspaceForUser(userId: string) {
 }
 
 export async function isSuperAdminUser(userId: string, email?: string): Promise<boolean> {
-  const configuredSuperAdmin = (getEnv('SUPER_ADMIN_EMAIL') || process.env.SUPER_ADMIN_EMAIL || 'postnexa.online@gmail.com').trim().toLowerCase();
-  if (configuredSuperAdmin && email && email.trim().toLowerCase() === configuredSuperAdmin) {
+  const adminList = (getEnv('SUPER_ADMIN_EMAIL') || process.env.SUPER_ADMIN_EMAIL || 'postnexa.online@gmail.com')
+    .toLowerCase()
+    .split(',')
+    .map((e) => e.trim())
+    .filter(Boolean);
+
+  if (email && adminList.includes(email.trim().toLowerCase())) {
     return true;
   }
 
@@ -81,7 +86,7 @@ export async function isSuperAdminUser(userId: string, email?: string): Promise<
       return true;
     }
 
-    if (configuredSuperAdmin && user.email?.trim().toLowerCase() === configuredSuperAdmin) {
+    if (user.email && adminList.includes(user.email.trim().toLowerCase())) {
       return true;
     }
   } catch (err) {
