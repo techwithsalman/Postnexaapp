@@ -31,6 +31,7 @@ import {
   AlertCircle,
   Eye,
   CheckCircle2,
+  ShieldAlert,
   Sparkles,
   ExternalLink,
 } from 'lucide-react';
@@ -1395,6 +1396,8 @@ export default function CreatePostPage() {
                 ? 'bg-amber-50 border-amber-200 text-amber-950'
                 : publishSuccess.overallStatus === 'PROCESSING'
                 ? 'bg-orange-50 border-orange-200 text-orange-950'
+                : publishSuccess.overallStatus === 'SIMULATED'
+                ? 'bg-blue-50 border-blue-200 text-blue-950'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-950'
             }`}
           >
@@ -1408,6 +1411,8 @@ export default function CreatePostPage() {
                   <Clock className="w-6 h-6 text-amber-600" />
                 ) : publishSuccess.overallStatus === 'PROCESSING' ? (
                   <Clock className="w-6 h-6 text-[#F16A21]" />
+                ) : publishSuccess.overallStatus === 'SIMULATED' ? (
+                  <ShieldAlert className="w-6 h-6 text-blue-600" />
                 ) : (
                   <CheckCircle2 className="w-6 h-6 text-emerald-600" />
                 )}
@@ -1422,6 +1427,8 @@ export default function CreatePostPage() {
                     ? (publishSuccess.platformResults?.some((r: any) => r.status === 'INBOX_DRAFT')
                         ? 'Uploaded to Creator Inbox'
                         : 'Video Processing on Platform')
+                    : publishSuccess.overallStatus === 'SIMULATED'
+                    ? 'Publishing Intercepted (Simulation Mode)'
                     : 'Publishing Completed'}
                 </h4>
               </div>
@@ -1451,6 +1458,8 @@ export default function CreatePostPage() {
                       ? 'text-amber-700'
                       : publishSuccess.overallStatus === 'PROCESSING'
                       ? 'text-[#F16A21]'
+                      : publishSuccess.overallStatus === 'SIMULATED'
+                      ? 'text-blue-700'
                       : 'text-emerald-700'
                   }`}
                 >

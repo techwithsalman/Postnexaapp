@@ -10,6 +10,7 @@ import {
   PlatformRequirementInfo,
 } from '../types';
 import { DEMO_SOCIAL_ACCOUNT_BY_PLATFORM } from '../../lib/platforms';
+import { getEnv } from '../../lib/env';
 
 
 function getYouTubeMimeType(payload: any) {
@@ -54,7 +55,9 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
   }
 
   async connectAccount(authCode: string, redirectUri: string): Promise<AccountAuthResult> {
-    const isMock = process.env.MOCK_API_MODE === 'true' || !process.env.GOOGLE_CLIENT_ID;
+    const clientId = getEnv('GOOGLE_CLIENT_ID') || process.env.GOOGLE_CLIENT_ID || '';
+    const clientSecret = getEnv('GOOGLE_CLIENT_SECRET') || process.env.GOOGLE_CLIENT_SECRET || '';
+    const isMock = getEnv('MOCK_API_MODE') === 'true' || !clientId;
 
     if (isMock || authCode.startsWith('mock_')) {
       const demo = DEMO_SOCIAL_ACCOUNT_BY_PLATFORM.YOUTUBE;
@@ -101,8 +104,8 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        client_id: process.env.GOOGLE_CLIENT_ID || '',
-        client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
+        client_id: getEnv('GOOGLE_CLIENT_ID') || process.env.GOOGLE_CLIENT_ID || '',
+        client_secret: getEnv('GOOGLE_CLIENT_SECRET') || process.env.GOOGLE_CLIENT_SECRET || '',
         refresh_token: refreshToken,
         grant_type: 'refresh_token',
       }),
@@ -123,21 +126,31 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
   }
 
   async publishPost(payload: PublishPayload): Promise<PublishResult> {
+    const isLiveAllowed =
+      payload.allowRealPublishing === true &&
+      getEnv('ALLOW_YOUTUBE_LIVE_PUBLISH') === 'true' &&
+      Boolean(getEnv('YOUTUBE_LIVE_CHANNEL_ID').trim()) &&
+      payload.platformAccountId === getEnv('YOUTUBE_LIVE_CHANNEL_ID').trim();
+
+    const isStagingGuard =
+      getEnv('DISABLE_REAL_PUBLISHING') === 'true' ||
+      getEnv('STAGING_MODE') === 'true';
+
     if (
       payload.isMock ||
       payload.accessToken.startsWith('mock_') ||
-      process.env.MOCK_API_MODE === 'true' ||
-      process.env.DISABLE_REAL_PUBLISHING === 'true' ||
-      process.env.STAGING_MODE === 'true'
+      getEnv('MOCK_API_MODE') === 'true' ||
+      (isStagingGuard && !isLiveAllowed)
     ) {
       const mockVideoId = `yt_v_${Date.now()}`;
       return {
         success: true,
+        status: 'SIMULATED',
+        statusMessage: '[SIMULATION] Real YouTube broadcast safely blocked by publishing guard',
         externalPostId: mockVideoId,
-        externalPostUrl: `https://www.youtube.com/watch?v=${mockVideoId.slice(-11)}`,
+        externalPostUrl: undefined,
         isMockSimulation: true,
         publishedAt: new Date(),
-        status: 'PUBLISHED',
       };
     }
 

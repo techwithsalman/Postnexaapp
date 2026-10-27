@@ -793,14 +793,52 @@ export class PublishingEngine {
             (adminFbAccountId && (currentPlatformId === adminFbAccountId || currentDbAccountId === adminFbAccountId))
           );
 
+        // 4. Controlled YouTube Live Publishing:
+        // Real publishing is ONLY permitted for YouTube when ALL of the following are satisfied:
+        // - ALLOW_YOUTUBE_LIVE_PUBLISH === 'true'
+        // - Platform is YOUTUBE
+        // - Connected YouTube channel ID exactly matches YOUTUBE_LIVE_CHANNEL_ID (must not be empty)
+        // - The post belongs to the authorized account and workspace
+        // - The user explicitly initiated publishing (post.createdById is present)
+        // - The account has valid OAuth authorization (status CONNECTED, token present, not mock)
+        const isYouTube = pPost.platform === 'YOUTUBE';
+        const isYouTubeLiveEnabled = getEnv('ALLOW_YOUTUBE_LIVE_PUBLISH') === 'true';
+        const authorizedYtChannelId = getEnv('YOUTUBE_LIVE_CHANNEL_ID').trim();
+
+        const isAuthorizedYouTubeLiveAccount =
+          isYouTubeLiveEnabled &&
+          isYouTube &&
+          Boolean(authorizedYtChannelId) &&
+          pPost.socialAccount.platformAccountId === authorizedYtChannelId &&
+          Boolean(pPost.socialAccount.workspaceId) &&
+          post.workspaceId === pPost.socialAccount.workspaceId &&
+          pPost.socialAccountId === pPost.socialAccount.id &&
+          Boolean(post.userId) &&
+          pPost.socialAccount.status === 'CONNECTED' &&
+          Boolean(pPost.socialAccount.token?.accessToken) &&
+          !pPost.socialAccount.isMock;
+
+        if (isYouTube) {
+          if (isAuthorizedYouTubeLiveAccount) {
+            console.log(
+              `[PUBLISHING GUARD] YouTube live publishing AUTHORIZED for channel ${authorizedYtChannelId} (Workspace: ${post.workspaceId}, User: ${post.userId}).`
+            );
+          } else {
+            console.log(
+              `[PUBLISHING GUARD] YouTube live publishing NOT authorized (liveEnabled=${isYouTubeLiveEnabled}, channelMatch=${Boolean(authorizedYtChannelId && pPost.socialAccount.platformAccountId === authorizedYtChannelId)}, accountStatus=${pPost.socialAccount.status}). Safely intercepting with simulation.`
+            );
+          }
+        }
+
         // Guard evaluation:
         // When staging guard is active, only explicitly authorized accounts are allowed live.
-        // All other platforms (YouTube, LinkedIn, X, Pinterest, Snapchat) and non-authorized accounts
+        // All other platforms (LinkedIn, X, Pinterest, Snapchat) and non-authorized accounts
         // are ALWAYS intercepted and simulated so production remains 100% protected.
         const isAuthorizedAdminAccount =
           isAuthorizedTikTokDemoAccount ||
           isAuthorizedInstagramLiveAccount ||
-          isAuthorizedFacebookLiveAccount;
+          isAuthorizedFacebookLiveAccount ||
+          isAuthorizedYouTubeLiveAccount;
 
         const shouldSimulate = isStagingGuard ? !isAuthorizedAdminAccount : false;
 
