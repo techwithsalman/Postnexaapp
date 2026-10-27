@@ -75,7 +75,7 @@ export default function SignupPage() {
       {/* Brand Area */}
       <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10 text-center flex flex-col items-center">
         <Link href="/" className="inline-flex items-center justify-center mb-4 transition-transform hover:scale-105">
-          <img src="/postnexa-logo.svg" alt="PostNexa" className="h-10 w-auto object-contain" />
+          <img src="/postnexa-logo.png" alt="PostNexa" className="h-10 w-auto object-contain" />
         </Link>
         <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900">
           Create your PostNexa Account

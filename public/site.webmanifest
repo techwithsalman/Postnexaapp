@@ -1,0 +1,22 @@
+{
+  "name": "PostNexa — AI-Powered Social Media Management",
+  "short_name": "PostNexa",
+  "description": "Plan, schedule, and streamline publishing workflows across Facebook, Instagram, YouTube, TikTok, and more. Developed by Tech With Salman.",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#F16A21",
+  "icons": [
+    {
+      "src": "/postnexa-icon.png",
+      "sizes": "601x601",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "601x601",
+      "type": "image/png"
+    }
+  ]
+}

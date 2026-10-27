@@ -120,7 +120,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <Link href="/dashboard" className="flex flex-col group">
             <div className="flex items-center gap-2">
               <img
-                src="/postnexa-logo.svg"
+                src="/postnexa-logo.png"
                 alt="PostNexa"
                 className="h-8 w-auto object-contain transition-transform group-hover:scale-[1.02]"
               />

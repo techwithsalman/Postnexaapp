@@ -14,15 +14,27 @@ export const metadata: Metadata = {
   description:
     'Plan, schedule, and streamline publishing workflows across Facebook, Instagram, YouTube, TikTok, and more. Developed by Tech With Salman.',
   icons: {
-    icon: '/postnexa-icon.svg',
-    shortcut: '/postnexa-icon.svg',
-    apple: '/postnexa-icon.svg',
+    icon: [
+      { url: '/favicon.ico', sizes: 'any' },
+      { url: '/postnexa-icon.png', type: 'image/png', sizes: '601x601' },
+    ],
+    shortcut: '/postnexa-icon.png',
+    apple: '/apple-touch-icon.png',
   },
+  manifest: '/manifest.json',
   openGraph: {
     title: 'PostNexa — AI-Powered Social Media Management',
     description:
       'Plan, schedule, and streamline publishing workflows across Facebook, Instagram, YouTube, TikTok, and more.',
     siteName: 'PostNexa',
+    images: [
+      {
+        url: '/postnexa-logo.png',
+        width: 2172,
+        height: 724,
+        alt: 'PostNexa',
+      },
+    ],
   },
 };
 
