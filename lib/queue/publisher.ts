@@ -391,8 +391,11 @@ export class PublishingEngine {
   }
 
 
-  static async publishContentPost(contentPostId: string): Promise<PublishExecutionResult> {
-    const post = await prisma.contentPost.findUnique({
+  static async publishContentPost(
+    contentPostId: string,
+    preloadedPost?: any
+  ): Promise<PublishExecutionResult> {
+    const post = preloadedPost || (await prisma.contentPost.findUnique({
       where: { id: contentPostId },
       include: {
         mediaAsset: true,
@@ -406,19 +409,25 @@ export class PublishingEngine {
           },
         },
       },
-    });
+    }));
 
     if (!post) {
       throw new Error(`ContentPost not found: ${contentPostId}`);
     }
 
-    await assertWorkspaceActive(post.workspaceId);
+    // Skip redundant workspace assertion if already verified by caller
+    if (!preloadedPost) {
+      await assertWorkspaceActive(post.workspaceId);
+    }
 
-    // Mark ContentPost as PROCESSING
-    await prisma.contentPost.update({
-      where: { id: contentPostId },
-      data: { status: 'PROCESSING' },
-    });
+    // Mark ContentPost as PROCESSING if not already PROCESSING
+    if (post.status !== 'PROCESSING') {
+      await prisma.contentPost.update({
+        where: { id: contentPostId },
+        data: { status: 'PROCESSING' },
+      });
+      post.status = 'PROCESSING';
+    }
 
     const platformResults: PublishExecutionResult['platformResults'] = [];
     let successCount = 0;
@@ -900,6 +909,31 @@ export class PublishingEngine {
               console.log(
                 `[PublishingEngine] Persisted initial externalPostId=${publishId} for platformPost=${currentPlatformPost.id} before binary transfer`
               );
+            },
+            onSessionCreated: async (uploadUrl: string, totalSize: number) => {
+              metadataObj.youtubeUploadUrl = uploadUrl;
+              metadataObj.youtubeUploadTotalSize = totalSize;
+              metadataObj.youtubeNextByte = 0;
+              await prisma.platformPost.update({
+                where: { id: currentPlatformPost.id },
+                data: {
+                  metadata: JSON.stringify(metadataObj),
+                  updatedAt: new Date(),
+                },
+              });
+              console.log(
+                `[PublishingEngine] Persisted session URL for platformPost=${currentPlatformPost.id}`
+              );
+            },
+            onProgress: async (nextByte: number, totalSize: number) => {
+              metadataObj.youtubeNextByte = nextByte;
+              await prisma.platformPost.update({
+                where: { id: currentPlatformPost.id },
+                data: {
+                  metadata: JSON.stringify(metadataObj),
+                  updatedAt: new Date(),
+                },
+              });
             },
           });
         }

@@ -15,6 +15,8 @@ import { DEMO_SOCIAL_ACCOUNT_BY_PLATFORM } from '../../lib/platforms';
 import { getEnv } from '../../lib/env';
 import { getR2Bucket } from '../../lib/storage/r2';
 
+export const YOUTUBE_CHUNK_SIZE = 512 * 1024; // 512 KB (aligned to 256 KB YouTube quota units)
+
 
 function getYouTubeMimeType(payload: any) {
   if (payload.metadata?.mediaMimeType && payload.metadata.mediaMimeType !== 'VIDEO' && payload.metadata.mediaMimeType !== 'IMAGE') {
@@ -328,7 +330,11 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
           externalPostId: existingVideoId,
           externalPostUrl: `https://www.youtube.com/watch?v=${existingVideoId}`,
           publishedAt: new Date(),
-          updatedMetadata: { youtubeUploadUrl: null },
+          updatedMetadata: {
+            youtubeUploadUrl: null,
+            youtubeNextByte: null,
+            youtubeUploadTotalSize: null,
+          },
         };
       } else if (statusRes.status === 'PROCESSING') {
         return {
@@ -393,7 +399,8 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
       }
 
       let uploadUrl = payload.metadata?.youtubeUploadUrl;
-      let nextByte = 0;
+      let nextByte = payload.metadata?.youtubeNextByte ? parseInt(payload.metadata.youtubeNextByte, 10) : 0;
+      if (isNaN(nextByte)) nextByte = 0;
 
       // Step 1: If an existing resumable uploadUrl is supplied, query current status from Google
       if (uploadUrl) {
@@ -427,7 +434,11 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
               externalPostId: videoData.id,
               externalPostUrl: `https://www.youtube.com/watch?v=${videoData.id}`,
               publishedAt: new Date(),
-              updatedMetadata: { youtubeUploadUrl: null },
+              updatedMetadata: {
+            youtubeUploadUrl: null,
+            youtubeNextByte: null,
+            youtubeUploadTotalSize: null,
+          },
             };
           } else {
             console.warn(`[YOUTUBE] Existing resumable session invalid or expired (HTTP ${statusRes.status}). Initializing fresh session.`);
@@ -493,15 +504,43 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
           };
         }
         nextByte = 0;
+
+        // Immediately persist the created resumable session URL so any subsequent retry never duplicates
+        if (payload.onSessionCreated) {
+          try {
+            await payload.onSessionCreated(uploadUrl, totalSize);
+          } catch (sessionCbErr) {
+            console.warn('[YOUTUBE] onSessionCreated callback error:', sessionCbErr);
+          }
+        }
       }
 
-      // Step 3: Upload chunks in loop until completion
+      // Step 3: Upload chunks in loop until completion or run budget reached
       // YouTube requires chunk sizes to be a multiple of 256 KB (262,144 bytes).
-      // We use 5 MB chunks (5 * 1024 * 1024 = 5,242,880 = 20 * 256 KB).
-      const CHUNK_SIZE = 5 * 1024 * 1024;
+      // We use 512 KB chunks (512 * 1024 = 524,288 = 2 * 256 KB) for low memory pressure on Cloudflare Workers.
+      const CHUNK_SIZE = YOUTUBE_CHUNK_SIZE;
+      const MAX_CHUNKS = payload.maxChunksPerRun ?? 4; // up to 4 chunks (2 MB) per invocation
+      const MAX_DURATION_MS = payload.maxDurationMs ?? 6000; // 6 second wall clock ceiling per invocation
+      const startTime = Date.now();
+      let chunksUploaded = 0;
       let videoData: any = null;
 
       while (nextByte < totalSize) {
+        // Enforce execution budget for Cloudflare Workers Free/Standard CPU limit safety
+        if (chunksUploaded >= MAX_CHUNKS || (chunksUploaded > 0 && Date.now() - startTime >= MAX_DURATION_MS)) {
+          console.log(`[YOUTUBE] Bounded execution limit reached (${chunksUploaded} chunks, ${Date.now() - startTime}ms). Returning PROCESSING state.`);
+          return {
+            success: true,
+            status: 'PROCESSING',
+            statusMessage: `Uploaded ${nextByte}/${totalSize} bytes (${Math.round((nextByte / totalSize) * 100)}%). Processing next chunk batch...`,
+            updatedMetadata: {
+              youtubeUploadUrl: uploadUrl,
+              youtubeNextByte: nextByte,
+              youtubeUploadTotalSize: totalSize,
+            },
+          };
+        }
+
         const endByte = Math.min(nextByte + CHUNK_SIZE - 1, totalSize - 1);
         const chunkSizeToRead = endByte - nextByte + 1;
         const contentRange = `bytes ${nextByte}-${endByte}/${totalSize}`;
@@ -517,6 +556,7 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
             errorMessage: 'Failed to read media chunk from storage',
             updatedMetadata: {
               youtubeUploadUrl: uploadUrl,
+              youtubeNextByte: nextByte,
               youtubeUploadTotalSize: totalSize,
             },
           };
@@ -544,7 +584,16 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
           } else {
             nextByte = endByte + 1;
           }
+          chunksUploaded++;
           console.log(`[YOUTUBE] Chunk accepted. Next byte: ${nextByte}/${totalSize}`);
+
+          if (payload.onProgress) {
+            try {
+              await payload.onProgress(nextByte, totalSize);
+            } catch (progErr) {
+              console.warn('[YOUTUBE] onProgress callback error:', progErr);
+            }
+          }
         } else if (uploadRes.status === 200 || uploadRes.status === 201) {
           videoData = await uploadRes.json();
           console.log(`[YOUTUBE] All chunks uploaded successfully! Video ID: ${videoData?.id}`);
@@ -558,6 +607,7 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
             errorMessage: uploadErr?.error?.message || `YouTube chunk upload failed with HTTP ${uploadRes.status}`,
             updatedMetadata: {
               youtubeUploadUrl: uploadUrl,
+              youtubeNextByte: nextByte,
               youtubeUploadTotalSize: totalSize,
             },
           };
@@ -579,7 +629,11 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
           externalPostId: videoData.id,
           externalPostUrl: `https://www.youtube.com/watch?v=${videoData.id}`,
           publishedAt: new Date(),
-          updatedMetadata: { youtubeUploadUrl: null },
+          updatedMetadata: {
+            youtubeUploadUrl: null,
+            youtubeNextByte: null,
+            youtubeUploadTotalSize: null,
+          },
         };
       }
 

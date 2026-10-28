@@ -15,6 +15,18 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
     const post = await prisma.contentPost.findUnique({
       where: { id: params.id, workspaceId: session.workspaceId },
+      include: {
+        mediaAsset: true,
+        platformPosts: {
+          include: {
+            socialAccount: {
+              include: {
+                token: true,
+              },
+            },
+          },
+        },
+      },
     });
 
     if (!post) {
@@ -28,7 +40,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       await assertWorkspaceActive(session.workspaceId);
     }
 
-    const result = await PublishingEngine.publishContentPost(post.id);
+    const result = await PublishingEngine.publishContentPost(post.id, post);
 
     if (shouldCountPublish && result.overallStatus !== 'FAILED') {
       await recordPostUsage(session.workspaceId, 'published');

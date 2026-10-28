@@ -45,6 +45,10 @@ export interface PublishPayload {
   existingExternalPostId?: string;
   allowRealPublishing?: boolean;
   onPostInitialized?: (publishId: string) => Promise<void>;
+  onSessionCreated?: (uploadUrl: string, totalSize: number) => Promise<void>;
+  onProgress?: (nextByte: number, totalSize: number) => Promise<void>;
+  maxChunksPerRun?: number;
+  maxDurationMs?: number;
 }
 
 export interface PublishResult {

@@ -328,7 +328,7 @@ export async function POST(req: NextRequest) {
 
     // If publishNow was requested, trigger PublishingEngine
     if (publishNow) {
-      const publishResult = await PublishingEngine.publishContentPost(post.id);
+      const publishResult = await PublishingEngine.publishContentPost(post.id, post);
       if (publishResult.overallStatus !== 'FAILED' && publishResult.overallStatus !== 'SIMULATED') {
         await recordPostUsage(session.workspaceId, 'published');
       }

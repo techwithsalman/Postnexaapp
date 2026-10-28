@@ -376,44 +376,47 @@ export default function CreatePostPage() {
     if (!postId) return;
 
     let checkCount = 0;
-    const maxChecks = 6;
+    const maxChecks = 30; // 30 checks x 2.5s = 75 seconds window
     const interval = setInterval(async () => {
       checkCount++;
       try {
         const res = await fetch(`/api/posts/${postId}/refresh-status`, { method: 'POST' });
         if (res.ok) {
-          const data = await res.json();
-          if (data.success && data.post) {
-            if (data.post.status === 'PUBLISHED') {
-              setPublishSuccess((prev: any) => ({
-                ...prev,
-                overallStatus: 'PUBLISHED',
-                platformResults: data.post.platformPosts.map((p: any) => ({
-                  platformPostId: p.id,
-                  platform: p.platform,
-                  status: p.status,
-                  statusMessage: p.errorMessage || (p.status === 'PUBLISHED' ? 'Publicly published on TikTok' : undefined),
-                  externalPostUrl: p.externalPostUrl,
-                })),
-              }));
-              setMasterCaption('');
-              setMediaFile(null);
-              setPlatformSettings(createDefaultPlatformSettings());
-              setSyncCaptions(true);
-              clearInterval(interval);
-            } else if (data.post.status === 'FAILED') {
-              setPublishSuccess((prev: any) => ({
-                ...prev,
-                overallStatus: 'FAILED',
-                platformResults: data.post.platformPosts.map((p: any) => ({
-                  platformPostId: p.id,
-                  platform: p.platform,
-                  status: p.status,
-                  errorMessage: p.errorMessage,
-                  externalPostUrl: p.externalPostUrl,
-                })),
-              }));
-              clearInterval(interval);
+          const cType = res.headers.get('content-type') || '';
+          if (cType.includes('application/json')) {
+            const data = await res.json().catch(() => ({}));
+            if (data.success && data.post) {
+              if (data.post.status === 'PUBLISHED') {
+                setPublishSuccess((prev: any) => ({
+                  ...prev,
+                  overallStatus: 'PUBLISHED',
+                  platformResults: data.post.platformPosts.map((p: any) => ({
+                    platformPostId: p.id,
+                    platform: p.platform,
+                    status: p.status,
+                    statusMessage: p.errorMessage || (p.status === 'PUBLISHED' ? `Published live on ${p.platform}` : undefined),
+                    externalPostUrl: p.externalPostUrl,
+                  })),
+                }));
+                setMasterCaption('');
+                setMediaFile(null);
+                setPlatformSettings(createDefaultPlatformSettings());
+                setSyncCaptions(true);
+                clearInterval(interval);
+              } else if (data.post.status === 'FAILED') {
+                setPublishSuccess((prev: any) => ({
+                  ...prev,
+                  overallStatus: 'FAILED',
+                  platformResults: data.post.platformPosts.map((p: any) => ({
+                    platformPostId: p.id,
+                    platform: p.platform,
+                    status: p.status,
+                    errorMessage: p.errorMessage,
+                    externalPostUrl: p.externalPostUrl,
+                  })),
+                }));
+                clearInterval(interval);
+              }
             }
           }
         }
@@ -423,7 +426,7 @@ export default function CreatePostPage() {
       if (checkCount >= maxChecks) {
         clearInterval(interval);
       }
-    }, 4000);
+    }, 2500);
 
     return () => clearInterval(interval);
   }, [publishSuccess?.overallStatus, publishSuccess?.contentPostId]);
@@ -1093,8 +1096,33 @@ export default function CreatePostPage() {
       }),
     });
 
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Content action failed');
+    const contentType = res.headers.get('content-type') || '';
+    let data: any = {};
+
+    if (contentType.includes('application/json')) {
+      data = await res.json().catch(() => ({}));
+    } else {
+      const rawText = await res.text().catch(() => '');
+      if (!res.ok) {
+        if (
+          res.status === 502 ||
+          res.status === 503 ||
+          res.status === 504 ||
+          rawText.includes('1102') ||
+          rawText.toLowerCase().includes('exceeded resource')
+        ) {
+          throw new Error('Server temporarily exceeded resource limits (Error 1102). Your post draft is safely preserved.');
+        }
+        throw new Error(`Server returned HTTP ${res.status}: ${rawText.slice(0, 150)}`);
+      }
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = { message: rawText };
+      }
+    }
+
+    if (!res.ok) throw new Error(data.error || data.message || 'Content action failed');
 
     return data;
   };

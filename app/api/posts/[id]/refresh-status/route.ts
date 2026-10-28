@@ -3,6 +3,7 @@ import prisma from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
 import { decryptToken, encryptToken } from '@/lib/crypto';
 import { refreshTikTokToken } from '@/lib/tiktok-oauth';
+import { PublishingEngine } from '@/lib/queue/publisher';
 
 export async function POST(
   req: NextRequest,
@@ -153,7 +154,8 @@ export async function POST(
           }
         }
 
-      if (pPost.platform === 'YOUTUBE' && pPost.status === 'PROCESSING' && pPost.externalPostId && !pPost.socialAccount.isMock) {
+      if (pPost.platform === 'YOUTUBE' && pPost.status === 'PROCESSING' && !pPost.socialAccount.isMock) {
+        if (pPost.externalPostId) {
           try {
             console.log(`[Refresh Status] Checking YouTube Video ${pPost.externalPostId}...`);
             const rawToken = pPost.socialAccount.token?.accessToken || '';
@@ -193,7 +195,16 @@ export async function POST(
           } catch(err) {
             console.error(err);
           }
+        } else {
+          // No externalPostId yet: chunk upload is still in progress. Advance the next batch!
+          try {
+            console.log(`[Refresh Status] YouTube video ${pPost.id} still transferring chunks. Advancing next batch...`);
+            await PublishingEngine.publishContentPost(contentPost.id, contentPost);
+          } catch (chunkErr) {
+            console.error('[Refresh Status] Error advancing YouTube chunk:', chunkErr);
+          }
         }
+      }
 
         if (pPost.platform === 'TIKTOK' && pPost.externalPostId && !pPost.socialAccount.isMock) {
         const rawToken = pPost.socialAccount.token?.accessToken || '';
