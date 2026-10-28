@@ -53,6 +53,8 @@ export interface BulkItem {
   progress: number;
   retryCount: number;
   errorMessage?: string;
+  scheduleStatus?: 'IDLE' | 'SCHEDULING' | 'SCHEDULED' | 'FAILED';
+  postId?: string;
 }
 
 const MAX_BATCH_LIMIT = 50;
@@ -75,6 +77,10 @@ export default function BulkUploadPage() {
   const [adaptiveConcurrency, setAdaptiveConcurrency] = useState<number>(INITIAL_CONCURRENCY);
   const concurrencyLimitRef = useRef<number>(INITIAL_CONCURRENCY);
   const consecutiveSuccessRef = useRef<number>(0);
+
+  const [batchId, setBatchId] = useState<string>(() => 'batch_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
+  const [schedulingProgress, setSchedulingProgress] = useState<{ current: number; total: number; message: string } | null>(null);
+  const [scheduleErrorBanner, setScheduleErrorBanner] = useState<string>('');
 
   const [bulkMasterCaption, setBulkMasterCaption] = useState('');
   const [applyToAllVideos, setApplyToAllVideos] = useState(true);
@@ -156,6 +162,7 @@ export default function BulkUploadPage() {
           itemsRef.current = loadedItems;
 
           if (saved.metadata) {
+            if ((saved.metadata as any).batchId) setBatchId((saved.metadata as any).batchId);
             if (saved.metadata.bulkMasterCaption) setBulkMasterCaption(saved.metadata.bulkMasterCaption);
             if (saved.metadata.startDate) setStartDate(saved.metadata.startDate);
             if (saved.metadata.postsPerDay) setPostsPerDay(saved.metadata.postsPerDay);
@@ -198,6 +205,7 @@ export default function BulkUploadPage() {
       }));
       itemsRef.current = updated;
       saveBulkItemsToStorage(updated, {
+        batchId,
         bulkMasterCaption,
         startDate,
         postsPerDay,
@@ -246,6 +254,7 @@ export default function BulkUploadPage() {
       });
       itemsRef.current = updated;
       saveBulkItemsToStorage(updated, {
+        batchId,
         bulkMasterCaption,
         startDate,
         postsPerDay,
@@ -555,6 +564,7 @@ export default function BulkUploadPage() {
       const merged = [...prev, ...newItems];
       itemsRef.current = merged;
       saveBulkItemsToStorage(merged, {
+        batchId,
         bulkMasterCaption,
         startDate,
         postsPerDay,
@@ -662,6 +672,7 @@ export default function BulkUploadPage() {
       const updated = prev.filter((i) => i.id !== itemId);
       itemsRef.current = updated;
       saveBulkItemsToStorage(updated, {
+        batchId,
         bulkMasterCaption,
         startDate,
         postsPerDay,
@@ -704,51 +715,143 @@ export default function BulkUploadPage() {
       return;
     }
 
-    setSaving(true);
-    try {
-      const payloadItems = uploadedItems.map((item) => {
-        const utcIso = zonedDateTimeToUtcIso(item.scheduledDate, item.scheduledTime, timezone);
+    // Filter items that are not yet marked SCHEDULED
+    const itemsToSchedule = uploadedItems.filter((i) => i.scheduleStatus !== 'SCHEDULED');
 
-        const platformSettings = accounts
-          .filter((a) => item.selectedAccountIds.includes(a.id))
-          .map((a) => ({
-            socialAccountId: a.id,
-            platform: a.platform,
-            customCaption: item.caption,
-            contentType: item.mimeType.startsWith('video') ? 'VIDEO' : 'POST',
-            visibility: 'PUBLIC',
-          }));
-
-        return {
-          mediaAssetId: item.mediaAssetId,
-          masterCaption: item.caption,
-          scheduledFor: utcIso,
-          timezone,
-          platformSettings,
-        };
-      });
-
-      const res = await fetch('/api/posts/bulk', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: payloadItems }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to schedule bulk posts');
-
-      // Clear local IndexedDB batch only after successful save
+    // If all uploaded items are already confirmed SCHEDULED:
+    if (itemsToSchedule.length === 0) {
       await clearBulkItemsStorage();
+      setSuccessBanner(true);
+      setTimeout(() => {
+        router.push('/calendar');
+      }, 1500);
+      return;
+    }
 
+    setSaving(true);
+    setScheduleErrorBanner('');
+    const CHUNK_SIZE = 10;
+    const totalToSchedule = itemsToSchedule.length;
+    let scheduledCount = uploadedItems.length - totalToSchedule;
+
+    try {
+      for (let i = 0; i < itemsToSchedule.length; i += CHUNK_SIZE) {
+        const chunk = itemsToSchedule.slice(i, i + CHUNK_SIZE);
+        const chunkNum = Math.floor(i / CHUNK_SIZE) + 1;
+        const totalChunks = Math.ceil(itemsToSchedule.length / CHUNK_SIZE);
+
+        setSchedulingProgress({
+          current: scheduledCount,
+          total: uploadedItems.length,
+          message: `Scheduling batch ${chunkNum} of ${totalChunks} (items ${i + 1}–${Math.min(i + CHUNK_SIZE, itemsToSchedule.length)} of ${itemsToSchedule.length})...`
+        });
+
+        // Mark items in this chunk as SCHEDULING
+        const chunkIds = new Set(chunk.map((item) => item.id));
+        setItems((prev) => {
+          const updated = prev.map((item) => chunkIds.has(item.id) ? { ...item, scheduleStatus: 'SCHEDULING' as const } : item);
+          itemsRef.current = updated;
+          return updated;
+        });
+
+        const chunkPayload = chunk.map((item) => {
+          const utcIso = zonedDateTimeToUtcIso(item.scheduledDate, item.scheduledTime, timezone);
+
+          const platformSettings = accounts
+            .filter((a) => item.selectedAccountIds.includes(a.id))
+            .map((a) => ({
+              socialAccountId: a.id,
+              platform: a.platform,
+              customCaption: item.caption,
+              contentType: item.mimeType.startsWith('video') ? 'VIDEO' : 'POST',
+              visibility: 'PUBLIC',
+            }));
+
+          return {
+            id: item.id,
+            mediaAssetId: item.mediaAssetId,
+            masterCaption: item.caption,
+            scheduledFor: utcIso,
+            timezone,
+            platformSettings,
+          };
+        });
+
+        const res = await fetch('/api/posts/bulk', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ batchId, items: chunkPayload }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `Failed to schedule chunk ${chunkNum}`);
+        }
+
+        const resultsMap = new Map<string, any>((data.results || []).map((r: any) => [r.itemId || r.mediaAssetId, r]));
+
+        setItems((prev) => {
+          const updated = prev.map((item) => {
+            if (chunkIds.has(item.id)) {
+              const resObj = resultsMap.get(item.id) || (item.mediaAssetId ? resultsMap.get(item.mediaAssetId) : undefined);
+              return {
+                ...item,
+                scheduleStatus: 'SCHEDULED' as const,
+                postId: resObj?.postId || item.postId,
+              };
+            }
+            return item;
+          });
+          itemsRef.current = updated;
+          return updated;
+        });
+
+        scheduledCount += chunk.length;
+        setSchedulingProgress({
+          current: scheduledCount,
+          total: uploadedItems.length,
+          message: `Scheduled ${scheduledCount} of ${uploadedItems.length} items...`
+        });
+
+        // Save progress to IndexedDB after each chunk
+        await saveBulkItemsToStorage(itemsRef.current as any, {
+          batchId,
+          bulkMasterCaption,
+          startDate,
+          postsPerDay,
+          timezone,
+          scheduleGenerated,
+          selectedAccountIds,
+        }).catch(() => {});
+      }
+
+      // All chunks completed successfully!
+      await clearBulkItemsStorage();
       setSuccessBanner(true);
       setTimeout(() => {
         router.push('/calendar');
       }, 1500);
     } catch (e: any) {
-      console.error(e);
-      alert(e.message || 'Failed to save bulk posts');
+      console.error('[Bulk Scheduling Error]:', e);
+      setScheduleErrorBanner(e.message || 'Failed to complete scheduling');
+      setItems((prev) => {
+        const updated = prev.map((item) => item.scheduleStatus === 'SCHEDULING' ? { ...item, scheduleStatus: 'FAILED' as const } : item);
+        itemsRef.current = updated;
+        return updated;
+      });
+      // Save partial progress to IndexedDB
+      await saveBulkItemsToStorage(itemsRef.current as any, {
+        batchId,
+        bulkMasterCaption,
+        startDate,
+        postsPerDay,
+        timezone,
+        scheduleGenerated,
+        selectedAccountIds,
+      }).catch(() => {});
     } finally {
       setSaving(false);
+      setSchedulingProgress(null);
     }
   };
 
@@ -1150,16 +1253,38 @@ export default function BulkUploadPage() {
                 className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F16A21] hover:bg-[#D95610] text-white text-sm font-black shadow-lg shadow-orange-500/25 transition-all disabled:opacity-50 cursor-pointer"
               >
                 {saving ? (
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  <div className="flex items-center gap-2">
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>{schedulingProgress?.message || 'Scheduling posts in safe chunks...'}</span>
+                  </div>
                 ) : (
                   <>
                     <Calendar className="w-4 h-4" />
-                    <span>Confirm & Schedule All ({uploadedCount})</span>
+                    <span>
+                      {items.some((i) => i.scheduleStatus === 'SCHEDULED') && items.some((i) => i.scheduleStatus !== 'SCHEDULED' && i.status === 'UPLOADED')
+                        ? `Resume Scheduling (${items.filter((i) => i.status === 'UPLOADED' && i.scheduleStatus !== 'SCHEDULED').length} remaining)`
+                        : `Confirm & Schedule All (${uploadedCount})`}
+                    </span>
                   </>
                 )}
               </button>
             </div>
           </div>
+
+          {scheduleErrorBanner && (
+            <div className="mb-6 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+                <span className="text-sm font-semibold">{scheduleErrorBanner}</span>
+              </div>
+              <button
+                onClick={() => setScheduleErrorBanner('')}
+                className="text-xs font-bold text-red-700 hover:underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
           {items.length === 0 ? (
             <div className="py-12 text-center text-slate-400 text-sm">
@@ -1244,9 +1369,26 @@ export default function BulkUploadPage() {
                           </span>
                         )}
                         {item.status === 'UPLOADED' && (
-                          <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-md flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3" /> R2 Uploaded
-                          </span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-md flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> R2 Uploaded
+                            </span>
+                            {item.scheduleStatus === 'SCHEDULED' && (
+                              <span className="text-[11px] font-bold text-blue-700 bg-blue-100/80 px-2 py-0.5 rounded-md flex items-center gap-1">
+                                <Calendar className="w-3 h-3" /> Scheduled
+                              </span>
+                            )}
+                            {item.scheduleStatus === 'SCHEDULING' && (
+                              <span className="text-[11px] font-bold text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-md flex items-center gap-1">
+                                <Loader2 className="w-3 h-3 animate-spin" /> Scheduling...
+                              </span>
+                            )}
+                            {item.scheduleStatus === 'FAILED' && (
+                              <span className="text-[11px] font-bold text-red-700 bg-red-100/80 px-2 py-0.5 rounded-md flex items-center gap-1">
+                                <AlertCircle className="w-3 h-3" /> Schedule Failed
+                              </span>
+                            )}
+                          </div>
                         )}
                         {item.status === 'ERROR' && (
                           <div className="flex flex-wrap items-center gap-2">

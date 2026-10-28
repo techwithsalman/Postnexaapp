@@ -1,8 +1,22 @@
 import { NextResponse } from 'next/server';
+import crypto from 'crypto';
 import prisma from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
-import { EntitlementError, assertCanCreateBillablePost, recordPostUsage, getWorkspaceUsage } from '@/lib/billing';
+import { EntitlementError, assertCanCreateBillablePost, recordBatchPostUsage, getWorkspaceUsage } from '@/lib/billing';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
+
+export const dynamic = 'force-dynamic';
+
+const MAX_CHUNK_SIZE = 10;
+
+/**
+ * Generate a deterministic primary key for a content post within a bulk batch.
+ * This guarantees database-level uniqueness across concurrent retries without permanent lockouts on future batches.
+ */
+function generateDeterministicPostId(workspaceId: string, batchId: string, itemId: string): string {
+  const hash = crypto.createHash('sha256').update(`${workspaceId}:${batchId}:${itemId}`).digest('hex');
+  return `cp_${hash.slice(0, 22)}`;
+}
 
 export async function POST(req: Request) {
   try {
@@ -11,51 +25,174 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Workspace required' }, { status: 400 });
     }
 
-    const { items } = await req.json();
+    const body = await req.json();
+    const { items, batchId } = body;
+
     if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json({ error: 'No items provided' }, { status: 400 });
     }
 
-    if (items.length > 50) {
-      return NextResponse.json({ error: 'Maximum 50 items allowed per batch.' }, { status: 400 });
+    if (items.length > MAX_CHUNK_SIZE) {
+      return NextResponse.json(
+        { error: `Batch chunk exceeds the safe limit of ${MAX_CHUNK_SIZE} items. Please schedule items in chunks of up to ${MAX_CHUNK_SIZE}.` },
+        { status: 400 }
+      );
     }
 
     // Validate that all accounts belong to the workspace
-    const accountIds = new Set(items.flatMap((i: any) => i.platformSettings.map((p: any) => p.socialAccountId)));
-    const accounts = await prisma.socialAccount.findMany({
-      where: {
-        id: { in: Array.from(accountIds) },
-        workspaceId: session.workspaceId
-      }
-    });
+    const accountIds = new Set<string>(
+      items.flatMap((i: any) => (i.platformSettings || []).map((p: any) => p.socialAccountId)).filter(Boolean)
+    );
 
-    if (accounts.length !== accountIds.size) {
-      return NextResponse.json({ error: 'One or more selected social accounts are invalid or do not belong to this workspace.' }, { status: 400 });
+    if (accountIds.size > 0) {
+      const accounts = await prisma.socialAccount.findMany({
+        where: {
+          id: { in: Array.from(accountIds) },
+          workspaceId: session.workspaceId,
+        },
+        select: { id: true },
+      });
+
+      if (accounts.length !== accountIds.size) {
+        return NextResponse.json(
+          { error: 'One or more selected social accounts are invalid or do not belong to this workspace.' },
+          { status: 400 }
+        );
+      }
     }
 
     // Validate that all media assets belong to the workspace
-    const mediaIds = Array.from(new Set(items.map((i: any) => i.mediaAssetId).filter(Boolean)));
+    const mediaIds = Array.from(new Set(items.map((i: any) => i.mediaAssetId).filter(Boolean))) as string[];
     if (mediaIds.length > 0) {
       const media = await prisma.mediaAsset.findMany({
         where: {
           id: { in: mediaIds },
-          workspaceId: session.workspaceId
-        }
+          workspaceId: session.workspaceId,
+        },
+        select: { id: true },
       });
       if (media.length !== mediaIds.length) {
-        return NextResponse.json({ error: 'One or more media assets are invalid or do not belong to this workspace.' }, { status: 400 });
+        return NextResponse.json(
+          { error: 'One or more media assets are invalid or do not belong to this workspace.' },
+          { status: 400 }
+        );
       }
     }
 
+    // --------------------------------------------------------------------------
+    // RECONCILIATION: Check existing scheduled posts for this workspace
+    // Reconcile already-created posts BEFORE inserting anything new.
+    // Uses 4-tuple matching: workspaceId, mediaAssetId, scheduledFor, and selected platform accounts.
+    // Also checks deterministic primary key (batchId + itemId) if provided.
+    // --------------------------------------------------------------------------
+    const existingPosts = await prisma.contentPost.findMany({
+      where: {
+        workspaceId: session.workspaceId,
+        mediaAssetId: { in: mediaIds },
+        status: { in: ['SCHEDULED', 'PUBLISHED', 'PROCESSING'] },
+      },
+      select: {
+        id: true,
+        workspaceId: true,
+        mediaAssetId: true,
+        scheduledFor: true,
+        status: true,
+        platformPosts: {
+          select: {
+            socialAccountId: true,
+          },
+        },
+      },
+    });
 
+    // Helper to match an item against an existing post using 4-tuple
+    const matchesExistingPost = (item: any, post: typeof existingPosts[0], deterministicId?: string): boolean => {
+      // 1. Primary key idempotency match
+      if (deterministicId && post.id === deterministicId) {
+        return true;
+      }
+
+      // 2. workspaceId & mediaAssetId check
+      if (post.workspaceId !== session.workspaceId || post.mediaAssetId !== item.mediaAssetId) {
+        return false;
+      }
+
+      // 3. scheduledFor check (within 60-second window to accommodate ISO string round-tripping)
+      const itemTime = item.scheduledFor ? new Date(item.scheduledFor).getTime() : 0;
+      const postTime = post.scheduledFor ? new Date(post.scheduledFor).getTime() : 0;
+      if (Math.abs(itemTime - postTime) > 60000) {
+        return false;
+      }
+
+      // 4. Selected platform accounts check
+      const itemAccounts = (item.platformSettings || [])
+        .map((p: any) => p.socialAccountId)
+        .filter(Boolean)
+        .sort()
+        .join(',');
+      const postAccounts = (post.platformPosts || [])
+        .map((pp: any) => pp.socialAccountId)
+        .filter(Boolean)
+        .sort()
+        .join(',');
+
+      return itemAccounts === postAccounts;
+    };
+
+    // Filter items that actually need to be created vs already scheduled
+    const itemsToCreate: any[] = [];
+    const itemResults: Array<{
+      itemId?: string;
+      mediaAssetId?: string;
+      status: 'ALREADY_SCHEDULED' | 'CREATED';
+      postId: string;
+    }> = [];
+
+    // Track reconciled post IDs within this chunk so 2 items in same chunk don't claim the same post
+    const claimedPostIds = new Set<string>();
+
+    for (const item of items) {
+      const deterministicId = batchId && item.id
+        ? generateDeterministicPostId(session.workspaceId, batchId, item.id)
+        : undefined;
+
+      const matchedPost = existingPosts.find((post) => {
+        if (claimedPostIds.has(post.id)) return false;
+        return matchesExistingPost(item, post, deterministicId);
+      });
+
+      if (matchedPost) {
+        claimedPostIds.add(matchedPost.id);
+        itemResults.push({
+          itemId: item.id,
+          mediaAssetId: item.mediaAssetId,
+          status: 'ALREADY_SCHEDULED',
+          postId: matchedPost.id,
+        });
+      } else {
+        itemsToCreate.push(item);
+      }
+    }
+
+    // If all items in this chunk were already scheduled, return immediately without touching usage
+    if (itemsToCreate.length === 0) {
+      return NextResponse.json({
+        success: true,
+        count: items.length,
+        createdCount: 0,
+        reconciledCount: itemResults.length,
+        results: itemResults,
+      });
+    }
+
+    // Plan & entitlement checks for newly created items only
     const { postsThisMonth } = await getWorkspaceUsage(session.workspaceId);
     try {
-      await checkPlanLimit(session.workspaceId, 'postsPerMonth', postsThisMonth + items.length - 1);
+      await checkPlanLimit(session.workspaceId, 'postsPerMonth', postsThisMonth + itemsToCreate.length - 1);
     } catch (error: any) {
       if (error instanceof PlanLimitError) return createPlanLimitResponse(error);
     }
-    // Assert billing for the first item as a proxy for the batch (or check for all)
-    // For simplicity, we just assert once to see if they can create at least one scheduled post.
+
     try {
       await assertCanCreateBillablePost(session.workspaceId, 'schedule');
     } catch (error) {
@@ -65,50 +202,90 @@ export async function POST(req: Request) {
       throw error;
     }
 
-    
-    console.log('[BULK_POSTS] REQUEST_RECEIVED', { itemCount: items.length });
-    const createdPosts = [];
-    for (const item of items) {
+    // Create remaining posts with deterministic idempotency keys
+    const newlyCreatedPosts: any[] = [];
+    for (const item of itemsToCreate) {
       const {
+        id: clientItemId,
         mediaAssetId,
         masterCaption,
         scheduledFor,
         timezone,
-        platformSettings,
+        platformSettings = [],
       } = item;
 
-      const contentPost = await prisma.contentPost.create({
-        data: {
-          workspaceId: session.workspaceId,
-          userId: session.userId,
-          masterCaption: masterCaption || '',
-          status: 'SCHEDULED',
-          scheduledFor: new Date(scheduledFor),
-          timezone: timezone || 'UTC',
-          mediaAssetId: mediaAssetId || null,
-          platformPosts: {
-            create: platformSettings.map((plat: any) => ({
-              socialAccountId: plat.socialAccountId,
-              platform: plat.platform,
-              customCaption: plat.customCaption,
-              hashtags: plat.hashtags || '',
-              contentType: plat.contentType || 'POST',
-              visibility: plat.visibility || 'PUBLIC',
-              metadata: JSON.stringify(plat.metadata || {}),
-              status: 'SCHEDULED',
-            })),
+      // Stable deterministic ID if batchId is provided
+      const deterministicId = batchId && clientItemId
+        ? generateDeterministicPostId(session.workspaceId, batchId, clientItemId)
+        : undefined;
+
+      try {
+        const contentPost = await prisma.contentPost.create({
+          data: {
+            ...(deterministicId ? { id: deterministicId } : {}),
+            workspaceId: session.workspaceId,
+            userId: session.userId,
+            masterCaption: masterCaption || '',
+            status: 'SCHEDULED',
+            scheduledFor: new Date(scheduledFor),
+            timezone: timezone || 'UTC',
+            mediaAssetId: mediaAssetId || null,
+            platformPosts: {
+              create: platformSettings.map((plat: any) => ({
+                socialAccountId: plat.socialAccountId,
+                platform: plat.platform,
+                customCaption: plat.customCaption,
+                hashtags: plat.hashtags || '',
+                contentType: plat.contentType || 'POST',
+                visibility: plat.visibility || 'PUBLIC',
+                metadata: JSON.stringify(plat.metadata || {}),
+                status: 'SCHEDULED',
+              })),
+            },
           },
-        },
-      });
-      createdPosts.push(contentPost);
+        });
+
+        newlyCreatedPosts.push(contentPost);
+        itemResults.push({
+          itemId: clientItemId,
+          mediaAssetId,
+          status: 'CREATED',
+          postId: contentPost.id,
+        });
+      } catch (err: any) {
+        // Safe concurrent retry recovery: If deterministic primary key collision occurs (P2002),
+        // another concurrent request already created it. Retrieve existing post safely.
+        if (err?.code === 'P2002' && deterministicId) {
+          const existing = await prisma.contentPost.findUnique({
+            where: { id: deterministicId },
+            select: { id: true, mediaAssetId: true },
+          });
+          if (existing) {
+            itemResults.push({
+              itemId: clientItemId,
+              mediaAssetId: existing.mediaAssetId || mediaAssetId,
+              status: 'ALREADY_SCHEDULED',
+              postId: existing.id,
+            });
+            continue;
+          }
+        }
+        throw err;
+      }
     }
 
-    // Record usage for the number of scheduled posts
-    for (let i = 0; i < createdPosts.length; i++) {
-      await recordPostUsage(session.workspaceId, 'scheduled');
+    // Atomic usage accounting for newly created posts only (single database operation)
+    if (newlyCreatedPosts.length > 0) {
+      await recordBatchPostUsage(session.workspaceId, 'scheduled', newlyCreatedPosts.length);
     }
 
-    return NextResponse.json({ success: true, count: createdPosts.length });
+    return NextResponse.json({
+      success: true,
+      count: items.length,
+      createdCount: newlyCreatedPosts.length,
+      reconciledCount: itemResults.length - newlyCreatedPosts.length,
+      results: itemResults,
+    });
   } catch (error: any) {
     console.error('[BULK_POSTS] CREATE_FAILED', error instanceof Error ? error.stack : error);
     return NextResponse.json(
@@ -117,4 +294,3 @@ export async function POST(req: Request) {
     );
   }
 }
-

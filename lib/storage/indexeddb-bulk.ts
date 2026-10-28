@@ -27,6 +27,8 @@ export interface PersistedBulkItem {
   mediaAssetId?: string;
   url?: string;
   errorMessage?: string;
+  scheduleStatus?: 'IDLE' | 'SCHEDULING' | 'SCHEDULED' | 'FAILED';
+  postId?: string;
   file?: File | Blob;
 }
 
@@ -64,6 +66,7 @@ function openDB(): Promise<IDBDatabase> {
 export async function saveBulkItemsToStorage(
   items: PersistedBulkItem[],
   metadata?: {
+    batchId?: string;
     bulkMasterCaption?: string;
     startDate?: string;
     postsPerDay?: number;

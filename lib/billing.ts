@@ -464,6 +464,19 @@ export async function recordPostUsage(workspaceId: string, kind: 'published' | '
   });
 }
 
+export async function recordBatchPostUsage(workspaceId: string, kind: 'published' | 'scheduled', count: number) {
+  if (count <= 0) return null;
+  const usagePeriod = await getOrCreateUsagePeriod(workspaceId);
+
+  return prisma.usagePeriod.update({
+    where: { id: usagePeriod.id },
+    data:
+      kind === 'published'
+        ? { publishedPosts: { increment: count } }
+        : { scheduledPosts: { increment: count } },
+  });
+}
+
 export async function recordUploadedBytes(workspaceId: string, bytes: number) {
   const usagePeriod = await getOrCreateUsagePeriod(workspaceId);
 
