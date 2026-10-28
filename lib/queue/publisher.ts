@@ -629,6 +629,25 @@ export class PublishingEngine {
         const platformType = pPost.platform as SocialPlatformType;
         const adapter = platformRegistry.get(platformType);
 
+        // Defensive fallback: If socialAccount exists but its token relation was not preloaded by caller,
+        // safely retrieve the existing OAuthToken from Prisma to ensure guards and adapters have access.
+        if (!pPost.socialAccount && pPost.socialAccountId) {
+          const loadedAccount = await prisma.socialAccount.findUnique({
+            where: { id: pPost.socialAccountId },
+            include: { token: true },
+          });
+          if (loadedAccount) {
+            pPost.socialAccount = loadedAccount;
+          }
+        } else if (pPost.socialAccount && !pPost.socialAccount.token && pPost.socialAccountId) {
+          const loadedToken = await prisma.oAuthToken.findUnique({
+            where: { socialAccountId: pPost.socialAccountId },
+          });
+          if (loadedToken) {
+            pPost.socialAccount.token = loadedToken;
+          }
+        }
+
         await assertMetaAccountTokenUsable(pPost.socialAccount);
 
         const rawToken = pPost.socialAccount.token?.accessToken || '';

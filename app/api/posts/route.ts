@@ -320,7 +320,11 @@ export async function POST(req: NextRequest) {
         mediaAsset: true,
         platformPosts: {
           include: {
-            socialAccount: true,
+            socialAccount: {
+              include: {
+                token: true,
+              },
+            },
           },
         },
       },
