@@ -2,12 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import { recordUploadedBytes } from '@/lib/billing';
-import { resolveMediaAccessUrl } from '@/lib/storage/r2';
+import { resolveMediaAccessUrl, r2ObjectExists } from '@/lib/storage/r2';
 
 export async function POST(req: NextRequest) {
   try {
     const session = await getSession();
-    if (!session) {
+    if (!session || !session.workspaceId) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
@@ -25,10 +25,38 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized thumbnail key.' }, { status: 403 });
     }
 
-    // Generate the playback/download URL for the newly uploaded R2 object
-    const playbackUrl = await resolveMediaAccessUrl(objectKey, session.workspaceId);
+    // Verify R2 object existence to prevent corrupt / incomplete database records
+    const exists = await r2ObjectExists(objectKey);
+    if (!exists) {
+      return NextResponse.json(
+        { error: 'Media file was not found in storage. Upload may have been interrupted or cancelled.' },
+        { status: 400 }
+      );
+    }
 
-    // Save MediaAsset to database
+    // Idempotency: Check if this MediaAsset was already finalized
+    const existing = await prisma.mediaAsset.findFirst({
+      where: {
+        workspaceId: session.workspaceId,
+        filename: objectKey,
+      },
+    });
+
+    const playbackUrl = await resolveMediaAccessUrl(objectKey, session.workspaceId);
+    const resolvedThumbnailUrl = thumbnailKey ? await resolveMediaAccessUrl(thumbnailKey, session.workspaceId) : null;
+
+    if (existing) {
+      return NextResponse.json({
+        success: true,
+        media: {
+          ...existing,
+          url: playbackUrl,
+          thumbnailUrl: resolvedThumbnailUrl,
+        },
+      });
+    }
+
+    // Save single-copy MediaAsset to database
     const mediaAsset = await prisma.mediaAsset.create({
       data: {
         workspaceId: session.workspaceId,
@@ -36,22 +64,24 @@ export async function POST(req: NextRequest) {
         originalName: filename,
         mimeType: mimeType,
         size: size || 0,
-        url: objectKey, // We store the actual R2 key as the authoritative URL
+        url: objectKey, // Authoritative R2 storage key
         thumbnailUrl: thumbnailKey || null,
       },
     });
 
-    // Record billing usage
+    // Record billing usage once
     if (size) {
-      await recordUploadedBytes(session.workspaceId, size);
+      await recordUploadedBytes(session.workspaceId, size).catch((err) => {
+        console.warn('[Usage Record Warning]:', err?.message);
+      });
     }
 
     return NextResponse.json({
       success: true,
       media: {
         ...mediaAsset,
-        url: playbackUrl, // Return the immediate presigned playback URL to the frontend UI
-        thumbnailUrl: thumbnailKey ? await resolveMediaAccessUrl(thumbnailKey, session.workspaceId) : null,
+        url: playbackUrl,
+        thumbnailUrl: resolvedThumbnailUrl,
       },
     });
   } catch (error: any) {

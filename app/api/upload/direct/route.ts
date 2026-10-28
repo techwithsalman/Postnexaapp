@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import { getR2Bucket, resolveMimeType, verifyR2ObjectWorkspaceOwnership } from '@/lib/storage/r2';
-import { EntitlementError, assertCanUploadFile } from '@/lib/billing';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,19 +41,16 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    if (size > 0) {
-      await assertCanUploadFile(session.workspaceId, size);
-    }
-
-    const bytes = await req.arrayBuffer();
-    if (!bytes || bytes.byteLength === 0) {
-      return NextResponse.json({ error: 'No upload body provided' }, { status: 400 });
+    const bodyStream = req.body;
+    if (!bodyStream) {
+      return NextResponse.json({ error: 'No upload body stream provided' }, { status: 400 });
     }
 
     const rawMime = req.headers.get('content-type') || 'application/octet-stream';
     const normalizedMime = resolveMimeType(objectKey, rawMime);
 
-    await bucket.put(objectKey, bytes, {
+    // Direct zero-memory streaming to Cloudflare R2 bucket binding
+    await bucket.put(objectKey, bodyStream, {
       httpMetadata: {
         contentType: normalizedMime,
       },
@@ -69,9 +65,6 @@ export async function PUT(req: NextRequest) {
     });
   } catch (error: any) {
     console.error('[Direct Upload Error]:', error);
-    if (error instanceof EntitlementError) {
-      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
-    }
     return NextResponse.json({ error: error?.message || 'Upload failed' }, { status: 500 });
   }
 }

@@ -3,7 +3,8 @@ import path from 'path';
 import { 
   S3Client, 
   PutObjectCommand, 
-  GetObjectCommand, 
+  GetObjectCommand,
+  HeadObjectCommand, 
   DeleteObjectCommand,
   CreateMultipartUploadCommand,
   UploadPartCommand,
@@ -370,6 +371,29 @@ export async function abortR2MultipartUpload(
 /**
   * Generate a short-lived presigned HTTP GET download URL for private R2 object viewing & platform publishing
   */
+
+
+export async function r2ObjectExists(objectKey: string): Promise<boolean> {
+  const bucket = getR2Bucket();
+  if (bucket) {
+    try {
+      const head = await bucket.head(objectKey);
+      return Boolean(head);
+    } catch {
+      return false;
+    }
+  }
+  if (hasS3Credentials()) {
+    try {
+      const client = getR2Client();
+      await client.send(new HeadObjectCommand({ Bucket: getR2BucketName(), Key: objectKey }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
 export async function getPresignedDownloadUrl(
   objectKey: string,
   expiresInSeconds = 3600
