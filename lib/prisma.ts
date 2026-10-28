@@ -41,22 +41,44 @@ export function getDatabaseUrl(): string {
   let envUrl = process.env.DATABASE_URL || '';
   if (!envUrl) {
     try {
-      const g = globalThis as any;
-      const cfSymbol = Symbol.for('__cloudflare-context__');
-      const cfContext = g[cfSymbol] || g.__cf_context__;
-      if (cfContext?.env?.DATABASE_URL) {
-        envUrl = cfContext.env.DATABASE_URL;
-      } else if (g.env?.DATABASE_URL) {
-        envUrl = g.env.DATABASE_URL;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { getCloudflareContext } = require('@opennextjs/cloudflare');
+      const ctx = getCloudflareContext();
+      if (ctx?.env?.DATABASE_URL) {
+        envUrl = ctx.env.DATABASE_URL;
       }
     } catch {
-      // Context lookup fallback
+      // getCloudflareContext fallback
+    }
+    if (!envUrl) {
+      try {
+        const g = globalThis as any;
+        const cfSymbol = Symbol.for('__cloudflare-context__');
+        const cfContext = g[cfSymbol] || g.__cf_context__;
+        if (cfContext?.env?.DATABASE_URL) {
+          envUrl = cfContext.env.DATABASE_URL;
+        } else if (g.env?.DATABASE_URL) {
+          envUrl = g.env.DATABASE_URL;
+        }
+      } catch {
+        // Context lookup fallback
+      }
     }
   }
   return sanitizeDatabaseUrl(envUrl);
 }
 
 export function getCloudflareStore(): any {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { getCloudflareContext } = require('@opennextjs/cloudflare');
+    const ctx = getCloudflareContext();
+    if (ctx) {
+      return ctx;
+    }
+  } catch {
+    // getCloudflareContext not available or outside request
+  }
   try {
     const g = globalThis as any;
     const cfSymbol = Symbol.for('__cloudflare-context__');
@@ -65,6 +87,9 @@ export function getCloudflareStore(): any {
     return null;
   }
 }
+
+let _cfFallbackClient: PrismaClient | null = null;
+let _cfFallbackPool: Pool | null = null;
 
 function createPrismaClient(cfStore?: any): PrismaClient {
   const envUrl = getDatabaseUrl();
@@ -77,8 +102,28 @@ function createPrismaClient(cfStore?: any): PrismaClient {
     }
     const connectionString = envUrl;
     let pool: Pool;
-    if (cfStore || isCloudflare) {
-      pool = new Pool({ connectionString });
+    if (cfStore) {
+      if (!cfStore._neonPool) {
+        cfStore._neonPool = new Pool({ connectionString });
+        cfStore._neonPool.on('error', (err: any) => {
+          console.warn('[Neon Request Pool Reset]', err?.message);
+          try {
+            delete cfStore._neonPool;
+            delete cfStore._prismaClient;
+          } catch {}
+        });
+      }
+      pool = cfStore._neonPool;
+    } else if (isCloudflare) {
+      if (!_cfFallbackPool) {
+        _cfFallbackPool = new Pool({ connectionString });
+        _cfFallbackPool.on('error', (err: any) => {
+          console.warn('[Neon Worker Fallback Pool Reset]', err?.message);
+          _cfFallbackPool = null;
+          _cfFallbackClient = null;
+        });
+      }
+      pool = _cfFallbackPool;
     } else {
       // In local dev/Node.js, create pool with reconnect handling and error listener to prevent dead WebSocket socket reuse
       if (!global._neonPool) {
@@ -129,7 +174,10 @@ export function getClient(): PrismaClient {
 
   const isCloudflare = typeof (globalThis as any).WebSocketPair !== 'undefined' || process.env.NEXT_RUNTIME === 'edge';
   if (isCloudflare) {
-    return createPrismaClient();
+    if (!_cfFallbackClient) {
+      _cfFallbackClient = createPrismaClient();
+    }
+    return _cfFallbackClient;
   }
 
   if (global.prisma) {
@@ -143,6 +191,21 @@ export function getClient(): PrismaClient {
     }
   }
   return _clientInstance;
+}
+
+export function resetPrismaClient(): void {
+  const cfStore = getCloudflareStore();
+  if (cfStore) {
+    try {
+      delete cfStore._neonPool;
+      delete cfStore._prismaClient;
+    } catch {}
+  }
+  _cfFallbackPool = null;
+  _cfFallbackClient = null;
+  _clientInstance = null;
+  global.prisma = undefined;
+  global._neonPool = undefined;
 }
 
 export const prisma = new Proxy({} as PrismaClient, {

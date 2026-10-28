@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import { getPresignedUploadUrl, isR2Configured, resolveMimeType } from '@/lib/storage/r2';
-import { EntitlementError, assertCanUploadFile } from '@/lib/billing';
-import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
+import { EntitlementError } from '@/lib/billing';
+import { PlanLimitError, createPlanLimitResponse, getPlanLimits } from '@/lib/billing/plan-limits';
 import prisma from '@/lib/prisma';
 
 const ALLOWED_MIME_TYPES = [
@@ -59,23 +59,105 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    await assertCanUploadFile(session.workspaceId, fileSize);
+    const now = new Date();
+    const isVideo = normalizedMimeType.startsWith('video/');
+    const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
 
-    if (normalizedMimeType.startsWith('video/')) {
-      const now = new Date();
-      const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
-      
-      const videoCount = await prisma.mediaAsset.count({
-        where: {
-          workspaceId: session.workspaceId,
-          mimeType: { startsWith: 'video/' },
-          createdAt: { gte: periodStart }
-        }
-      });
-      try {
-        await checkPlanLimit(session.workspaceId, 'bulkUploadVideos', videoCount);
-      } catch (error: any) {
-        if (error instanceof PlanLimitError) return createPlanLimitResponse(error);
+    // Streamlined entitlement & quota verification in a single concurrent query round-trip
+    const [workspace, storageAggregate, videoCount] = await Promise.all([
+      prisma.workspace.findUnique({
+        where: { id: session.workspaceId },
+        select: {
+          id: true,
+          status: true,
+          suspendedReason: true,
+          subscriptions: {
+            where: { status: { in: ['ACTIVE', 'TRIALING', 'MANUAL'] } },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            include: { plan: true },
+          },
+          planOverrides: {
+            where: {
+              revokedAt: null,
+              startsAt: { lte: now },
+              OR: [{ expiresAt: null }, { expiresAt: { gte: now } }],
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            include: { plan: true },
+          },
+        },
+      }),
+      prisma.mediaAsset.aggregate({
+        where: { workspaceId: session.workspaceId },
+        _sum: { size: true },
+      }),
+      isVideo
+        ? prisma.mediaAsset.count({
+            where: {
+              workspaceId: session.workspaceId,
+              mimeType: { startsWith: 'video/' },
+              createdAt: { gte: periodStart },
+            },
+          })
+        : Promise.resolve(0),
+    ]);
+
+    if (!workspace) {
+      return NextResponse.json(
+        { error: 'Workspace not found.', code: 'WORKSPACE_NOT_FOUND' },
+        { status: 404 }
+      );
+    }
+
+    if (workspace.status === 'SUSPENDED') {
+      return NextResponse.json(
+        {
+          error: workspace.suspendedReason
+            ? `This workspace is suspended: ${workspace.suspendedReason}`
+            : 'This workspace is suspended. Publishing and uploads are unavailable.',
+          code: 'WORKSPACE_SUSPENDED',
+        },
+        { status: 403 }
+      );
+    }
+
+    // Determine effective plan and storage limit
+    const activeOverride = workspace.planOverrides[0];
+    const activeSub = workspace.subscriptions[0];
+    const effectivePlanCode = activeOverride?.plan?.code || activeSub?.plan?.code || activeSub?.planTier || 'FREE';
+    const effectiveStorageLimitMB = activeOverride?.plan?.storageLimitMB ?? activeSub?.plan?.storageLimitMB ?? 500;
+
+    const storageUsedBytes = storageAggregate._sum.size || 0;
+    if (effectiveStorageLimitMB !== null && effectiveStorageLimitMB !== undefined) {
+      const limitBytes = effectiveStorageLimitMB * 1024 * 1024;
+      if (storageUsedBytes + fileSize > limitBytes) {
+        const storageUsedMB = (storageUsedBytes / (1024 * 1024)).toFixed(1);
+        return NextResponse.json(
+          {
+            error: `You have reached your storage limit. Storage Used: ${storageUsedMB} MB / ${effectiveStorageLimitMB} MB.`,
+            code: 'STORAGE_LIMIT_REACHED',
+          },
+          { status: 403 }
+        );
+      }
+    }
+
+    // Video monthly bulk limit verification
+    if (isVideo) {
+      const planLimits = getPlanLimits(effectivePlanCode);
+      const bulkLimit = planLimits.bulkUploadVideos ?? 20;
+      if (videoCount + 1 > bulkLimit) {
+        return createPlanLimitResponse(
+          new PlanLimitError(
+            'bulkUploadVideos',
+            bulkLimit,
+            videoCount,
+            effectivePlanCode,
+            `Monthly video upload limit reached (${videoCount}/${bulkLimit} videos used on ${effectivePlanCode} plan). Upgrade your plan for higher limits.`
+          )
+        );
       }
     }
 
@@ -105,6 +187,3 @@ export async function POST(req: NextRequest) {
     );
   }
 }
-
-
-

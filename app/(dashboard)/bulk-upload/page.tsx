@@ -49,7 +49,7 @@ export interface BulkItem {
 }
 
 const MAX_BATCH_LIMIT = 50;
-const MAX_CONCURRENT_UPLOADS = 3;
+const MAX_CONCURRENT_UPLOADS = 2;
 const MAX_RETRIES = 3;
 
 export default function BulkUploadPage() {
@@ -192,7 +192,7 @@ export default function BulkUploadPage() {
     setScheduleGenerated(true);
   };
 
-  // Upload runner with 3x retry exponential backoff
+  // Upload runner with bounded retry and exponential backoff with jitter
   const executeUpload = useCallback(async (itemId: string, file: File, currentRetry = 0) => {
     try {
       // Step 1: Request presigned direct-to-R2 upload URL
@@ -201,9 +201,30 @@ export default function BulkUploadPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ filename: file.name, mimeType: file.type, size: file.size })
       });
-      const presignedData = await presignedRes.json();
-      if (!presignedRes.ok) {
-        throw new Error(presignedData.error || 'Failed to acquire presigned R2 upload URL');
+
+      const presignedContentType = presignedRes.headers.get('content-type') || '';
+      let presignedData: any = null;
+      if (presignedContentType.includes('application/json')) {
+        try {
+          presignedData = await presignedRes.json();
+        } catch {
+          presignedData = null;
+        }
+      } else {
+        const text = await presignedRes.text().catch(() => '');
+        if (presignedRes.status === 1102 || text.includes('1102') || text.includes('exceeded resource limits')) {
+          throw new Error('Worker CPU limit reached (Cloudflare Error 1102). Your draft is safe; retrying with backoff.');
+        } else if (presignedRes.status === 1101 || text.includes('1101')) {
+          throw new Error('Worker execution error (Cloudflare Error 1101). Your draft is safe; retrying.');
+        } else if (presignedRes.status >= 500) {
+          throw new Error(`Server temporarily busy (HTTP ${presignedRes.status}). Your draft is safe; retrying.`);
+        } else {
+          throw new Error(`Unexpected server response (HTTP ${presignedRes.status}). Your draft is safe; retrying.`);
+        }
+      }
+
+      if (!presignedRes.ok || !presignedData?.uploadUrl) {
+        throw new Error(presignedData?.error || `Failed to acquire presigned R2 upload URL (HTTP ${presignedRes.status})`);
       }
 
       // Step 2: Direct browser PUT to Cloudflare R2 with live progress tracking
@@ -247,9 +268,28 @@ export default function BulkUploadPage() {
           size: file.size
         })
       });
-      const finalizeData = await finalizeRes.json();
-      if (!finalizeRes.ok) {
-        throw new Error(finalizeData.error || 'Failed to register media asset');
+
+      const finalizeContentType = finalizeRes.headers.get('content-type') || '';
+      let finalizeData: any = null;
+      if (finalizeContentType.includes('application/json')) {
+        try {
+          finalizeData = await finalizeRes.json();
+        } catch {
+          finalizeData = null;
+        }
+      } else {
+        const text = await finalizeRes.text().catch(() => '');
+        if (finalizeRes.status === 1102 || text.includes('1102') || text.includes('exceeded resource limits')) {
+          throw new Error('Worker CPU limit during registration (Cloudflare Error 1102). Media is safe in R2; retrying.');
+        } else if (finalizeRes.status >= 500) {
+          throw new Error(`Database temporarily busy (HTTP ${finalizeRes.status}). Media is safe in R2; retrying.`);
+        } else {
+          throw new Error(`Unexpected registration response (HTTP ${finalizeRes.status}). Media is safe in R2; retrying.`);
+        }
+      }
+
+      if (!finalizeRes.ok || !finalizeData?.media?.id) {
+        throw new Error(finalizeData?.error || `Failed to register media asset (HTTP ${finalizeRes.status})`);
       }
 
       // Upload completed successfully
@@ -274,15 +314,16 @@ export default function BulkUploadPage() {
       const nextRetry = currentRetry + 1;
 
       if (nextRetry <= MAX_RETRIES) {
-        // Exponential backoff: 1s, 2s, 4s
-        const backoffMs = Math.pow(2, nextRetry - 1) * 1000;
+        // Exponential backoff with jitter: 1s-1.5s, 2s-2.5s, 4s-4.5s
+        const jitter = Math.floor(Math.random() * 400 + 100);
+        const backoffMs = Math.pow(2, nextRetry - 1) * 1000 + jitter;
 
         setItems(prev => {
           const updated = prev.map(i => i.id === itemId ? {
             ...i,
             status: 'RETRYING' as const,
             retryCount: nextRetry,
-            errorMessage: `Retrying (attempt ${nextRetry}/${MAX_RETRIES}) in ${backoffMs / 1000}s...`,
+            errorMessage: `Retrying (attempt ${nextRetry}/${MAX_RETRIES}) in ${(backoffMs / 1000).toFixed(1)}s...`,
           } : i);
           itemsRef.current = updated;
           return updated;
@@ -318,7 +359,7 @@ export default function BulkUploadPage() {
     }
   }, []);
 
-  // Concurrency queue processor (Strict limit of 3 simultaneous uploads)
+  // Concurrency queue processor (Strict limit of 2 simultaneous uploads)
   const pumpQueue = useCallback(() => {
     while (activeUploadsRef.current < MAX_CONCURRENT_UPLOADS) {
       const nextItem = itemsRef.current.find(i => i.status === 'QUEUED');
@@ -400,6 +441,32 @@ export default function BulkUploadPage() {
         retryCount: 0,
         errorMessage: undefined,
       } : i);
+      itemsRef.current = updated;
+      return updated;
+    });
+
+    setTimeout(() => {
+      pumpQueue();
+    }, 50);
+  };
+
+  const handleRetryAllFailed = () => {
+    const failedItems = itemsRef.current.filter(i => i.status === 'ERROR' && Boolean(i.file));
+    if (failedItems.length === 0) return;
+
+    setItems(prev => {
+      const updated = prev.map(i => {
+        if (i.status === 'ERROR' && i.file) {
+          return {
+            ...i,
+            status: 'QUEUED' as const,
+            progress: 0,
+            retryCount: 0,
+            errorMessage: undefined,
+          };
+        }
+        return i;
+      });
       itemsRef.current = updated;
       return updated;
     });
@@ -505,7 +572,7 @@ export default function BulkUploadPage() {
           Batch Media Uploader & Schedule Matrix
         </h1>
         <p className="text-sm md:text-base text-slate-500 mt-1.5">
-          Upload up to 50 videos (max 3 concurrent, 500 MB each) with single-copy Cloudflare R2 storage and automatic schedule matrix generation.
+          Upload up to 50 videos (max 2 concurrent, 500 MB each) with single-copy Cloudflare R2 storage and automatic schedule matrix generation.
         </p>
       </div>
 
@@ -730,7 +797,7 @@ export default function BulkUploadPage() {
               Drop batch video & image files here (up to 50 items)
             </p>
             <p className="text-xs md:text-sm text-slate-500 mt-1.5">
-              Supports MP4, MOV, JPG, PNG up to 500 MB per file • Max 3 simultaneous uploads
+              Supports MP4, MOV, JPG, PNG up to 500 MB per file • Max 2 simultaneous uploads
             </p>
           </div>
         </div>
@@ -760,7 +827,7 @@ export default function BulkUploadPage() {
               )}
               {uploadingCount > 0 && (
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 font-semibold border border-blue-200 flex items-center gap-1">
-                  <Loader2 className="w-3 h-3 animate-spin" /> Uploading: {uploadingCount} (max 3)
+                  <Loader2 className="w-3 h-3 animate-spin" /> Uploading: {uploadingCount} (max 2)
                 </span>
               )}
               {uploadedCount > 0 && (
@@ -769,9 +836,13 @@ export default function BulkUploadPage() {
                 </span>
               )}
               {errorCount > 0 && (
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-red-50 text-red-700 font-semibold border border-red-200 flex items-center gap-1">
-                  <AlertCircle className="w-3 h-3" /> Failed: {errorCount}
-                </span>
+                <button
+                  onClick={handleRetryAllFailed}
+                  className="text-xs px-2.5 py-0.5 rounded-full bg-red-50 hover:bg-red-100 text-red-700 font-bold border border-red-200 flex items-center gap-1 transition-colors cursor-pointer"
+                  title="Click to retry all failed uploads"
+                >
+                  <RotateCcw className="w-3 h-3" /> Failed: {errorCount} (Retry All)
+                </button>
               )}
             </div>
 
@@ -783,20 +854,32 @@ export default function BulkUploadPage() {
             )}
           </div>
 
-          <button
-            onClick={handleSaveAllBulk}
-            disabled={saving || items.length === 0 || !scheduleGenerated || items.some(i => i.status === 'QUEUED' || i.status === 'UPLOADING' || i.status === 'RETRYING')}
-            className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F16A21] hover:bg-[#D95610] text-white text-sm font-black shadow-lg shadow-orange-500/25 transition-all disabled:opacity-50"
-          >
-            {saving ? (
-              <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-            ) : (
-              <>
-                <Calendar className="w-4 h-4" />
-                <span>Confirm & Schedule All ({uploadedCount})</span>
-              </>
+          <div className="flex flex-wrap items-center gap-3">
+            {errorCount > 0 && (
+              <button
+                onClick={handleRetryAllFailed}
+                className="flex items-center gap-2 px-5 py-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold shadow-lg shadow-red-500/20 transition-all cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Retry All Failed ({errorCount})</span>
+              </button>
             )}
-          </button>
+
+            <button
+              onClick={handleSaveAllBulk}
+              disabled={saving || items.length === 0 || !scheduleGenerated || items.some(i => i.status === 'QUEUED' || i.status === 'UPLOADING' || i.status === 'RETRYING')}
+              className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-[#F16A21] hover:bg-[#D95610] text-white text-sm font-black shadow-lg shadow-orange-500/25 transition-all disabled:opacity-50"
+            >
+              {saving ? (
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <>
+                  <Calendar className="w-4 h-4" />
+                  <span>Confirm & Schedule All ({uploadedCount})</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {items.length === 0 ? (
@@ -891,12 +974,18 @@ export default function BulkUploadPage() {
                           <span className="text-[11px] font-bold text-red-700 bg-red-100/80 px-2 py-0.5 rounded-md">
                             {item.errorMessage || 'Upload failed'}
                           </span>
-                          <button
-                            onClick={() => handleManualRetry(item.id)}
-                            className="text-xs font-bold text-[#F16A21] hover:underline flex items-center gap-1"
-                          >
-                            <RotateCcw className="w-3 h-3" /> Retry
-                          </button>
+                          {item.file ? (
+                            <button
+                              onClick={() => handleManualRetry(item.id)}
+                              className="text-xs font-bold text-[#F16A21] hover:underline flex items-center gap-1 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Retry
+                            </button>
+                          ) : (
+                            <span className="text-xs font-semibold text-amber-600">
+                              Re-select file to retry
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
