@@ -12,6 +12,11 @@ declare global {
   var _neonPool: Pool | undefined;
 }
 
+// Enable Neon's HTTP fetch query transport for stateless serverless & edge runtimes.
+// This routes Pool.query() via stateless HTTP fetch to Neon's SQL proxy,
+// eliminating persistent WebSocket deadlocks and stale socket reuse across Cloudflare Worker requests.
+neonConfig.poolQueryViaFetch = true;
+
 // In standard Node.js / Edge environments, prefer native globalThis.WebSocket
 if (typeof globalThis.WebSocket !== 'undefined') {
   neonConfig.webSocketConstructor = globalThis.WebSocket;
@@ -88,9 +93,6 @@ export function getCloudflareStore(): any {
   }
 }
 
-let _cfFallbackClient: PrismaClient | null = null;
-let _cfFallbackPool: Pool | null = null;
-
 function createPrismaClient(cfStore?: any): PrismaClient {
   const envUrl = getDatabaseUrl();
   const isPostgres = envUrl.startsWith('postgres://') || envUrl.startsWith('postgresql://');
@@ -105,25 +107,8 @@ function createPrismaClient(cfStore?: any): PrismaClient {
     if (cfStore) {
       if (!cfStore._neonPool) {
         cfStore._neonPool = new Pool({ connectionString });
-        cfStore._neonPool.on('error', (err: any) => {
-          console.warn('[Neon Request Pool Reset]', err?.message);
-          try {
-            delete cfStore._neonPool;
-            delete cfStore._prismaClient;
-          } catch {}
-        });
       }
       pool = cfStore._neonPool;
-    } else if (isCloudflare) {
-      if (!_cfFallbackPool) {
-        _cfFallbackPool = new Pool({ connectionString });
-        _cfFallbackPool.on('error', (err: any) => {
-          console.warn('[Neon Worker Fallback Pool Reset]', err?.message);
-          _cfFallbackPool = null;
-          _cfFallbackClient = null;
-        });
-      }
-      pool = _cfFallbackPool;
     } else {
       // In local dev/Node.js, create pool with reconnect handling and error listener to prevent dead WebSocket socket reuse
       if (!global._neonPool) {
@@ -133,7 +118,7 @@ function createPrismaClient(cfStore?: any): PrismaClient {
           global._neonPool = undefined;
         });
       }
-      pool = global._neonPool;
+      pool = isCloudflare ? new Pool({ connectionString }) : global._neonPool;
     }
 
     const adapter = new PrismaNeon(pool);
@@ -174,10 +159,8 @@ export function getClient(): PrismaClient {
 
   const isCloudflare = typeof (globalThis as any).WebSocketPair !== 'undefined' || process.env.NEXT_RUNTIME === 'edge';
   if (isCloudflare) {
-    if (!_cfFallbackClient) {
-      _cfFallbackClient = createPrismaClient();
-    }
-    return _cfFallbackClient;
+    // In Cloudflare Worker without request store, create a fresh client to prevent cross-request socket reuse
+    return createPrismaClient();
   }
 
   if (global.prisma) {
@@ -201,8 +184,6 @@ export function resetPrismaClient(): void {
       delete cfStore._prismaClient;
     } catch {}
   }
-  _cfFallbackPool = null;
-  _cfFallbackClient = null;
   _clientInstance = null;
   global.prisma = undefined;
   global._neonPool = undefined;

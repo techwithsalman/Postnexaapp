@@ -303,7 +303,7 @@ export default function BulkUploadPage() {
       }
       if (presignedRes.status === 413) {
         isUnrecoverable = true;
-        throw new Error('File exceeds the 500 MB maximum size limit.');
+        throw new Error('File exceeds the 100 MB streaming limit supported by the server.');
       }
       if (presignedRes.status === 400 && presignedData?.error?.includes('Supported formats')) {
         isUnrecoverable = true;
@@ -531,21 +531,25 @@ export default function BulkUploadPage() {
       setBatchWarning('');
     }
 
-    const newItems: BulkItem[] = acceptedFiles.map((file, idx) => ({
-      id: `bulk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${idx}`,
-      file,
-      name: file.name,
-      url: '',
-      size: file.size,
-      mimeType: file.type || 'video/mp4',
-      caption: bulkMasterCaption || `Video content item #${currentCount + idx + 1}`,
-      scheduledDate: startDate,
-      scheduledTime: '12:00',
-      selectedAccountIds: [...selectedAccountIds],
-      status: 'QUEUED',
-      progress: 0,
-      retryCount: 0,
-    }));
+    const newItems: BulkItem[] = acceptedFiles.map((file, idx) => {
+      const isOversized = file.size > 100 * 1024 * 1024;
+      return {
+        id: `bulk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${idx}`,
+        file,
+        name: file.name,
+        url: '',
+        size: file.size,
+        mimeType: file.type || 'video/mp4',
+        caption: bulkMasterCaption || `Video content item #${currentCount + idx + 1}`,
+        scheduledDate: startDate,
+        scheduledTime: '12:00',
+        selectedAccountIds: [...selectedAccountIds],
+        status: isOversized ? ('ERROR' as const) : ('QUEUED' as const),
+        errorMessage: isOversized ? 'File exceeds maximum supported 100 MB streaming limit' : undefined,
+        progress: 0,
+        retryCount: isOversized ? 3 : 0,
+      };
+    });
 
     setItems((prev) => {
       const merged = [...prev, ...newItems];
@@ -771,7 +775,7 @@ export default function BulkUploadPage() {
             Batch Media Uploader & Schedule Matrix
           </h1>
           <p className="text-sm md:text-base text-slate-500 mt-1.5">
-            Upload up to 50 videos (adaptive concurrency, 500 MB per file) with single-copy Cloudflare R2 storage, IndexedDB recovery, and automatic schedule matrix generation.
+            Upload up to 50 videos (adaptive concurrency, 100 MB per file) with single-copy Cloudflare R2 storage, IndexedDB recovery, and automatic schedule matrix generation.
           </p>
         </div>
 
@@ -1030,7 +1034,7 @@ export default function BulkUploadPage() {
                 Drop batch video & image files here (up to 50 items)
               </p>
               <p className="text-xs md:text-sm text-slate-500 mt-1.5">
-                Supports MP4, MOV, JPG, PNG up to 500 MB per file • Auto-managed adaptive queue
+                Supports MP4, MOV, JPG, PNG up to 100 MB per file • Auto-managed adaptive queue
               </p>
             </div>
           </div>

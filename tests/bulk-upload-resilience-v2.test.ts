@@ -35,17 +35,17 @@ async function runResilienceTests() {
   // -------------------------------------------------------------
   // TEST GROUP 1: Batches (10, 25, 50 items) & Mixed File Sizes
   // -------------------------------------------------------------
-  console.log('--- Test Group 1: Batch Sizing & 500 MB Limits ---');
+  console.log('--- Test Group 1: Batch Sizing & Supported 100 MB Limits ---');
 
-  const MAX_FILE_SIZE = 500 * 1024 * 1024; // 500 MB
+  const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100 MB streaming limit
 
   function generateMockBatch(count: number) {
     const sizes = [
-      2 * 1024 * 1024,   // 2 MB (Shorts / Reels)
-      15 * 1024 * 1024,  // 15 MB (Standard HD clip)
-      80 * 1024 * 1024,  // 80 MB (Full episode)
-      250 * 1024 * 1024, // 250 MB (High bitrate 4K)
-      495 * 1024 * 1024, // 495 MB (Borderline max supported)
+      1.1 * 1024 * 1024,  // 1.1 MB (User test case)
+      3.9 * 1024 * 1024,  // 3.9 MB (User test case)
+      15 * 1024 * 1024,   // 15 MB (Standard HD clip)
+      45 * 1024 * 1024,   // 45 MB (Reel / TikTok)
+      95 * 1024 * 1024,   // 95 MB (Borderline max supported)
     ];
 
     return Array.from({ length: count }, (_, idx) => {
@@ -74,8 +74,8 @@ async function runResilienceTests() {
   assert(batch10.length === 10, '10-video batch accurately initialized');
   assert(batch25.length === 25, '25-video batch accurately initialized');
   assert(batch50.length === 50, '50-video full batch accurately initialized');
-  assert(batch50.every(v => v.size <= MAX_FILE_SIZE), 'All 50 items comply with 500 MB file size limit');
-  assert(batch50.some(v => v.size === 495 * 1024 * 1024), 'Includes large 495 MB video file test cases');
+  assert(batch50.every(v => v.size <= MAX_FILE_SIZE), 'All 50 items comply with 100 MB file size limit');
+  assert(batch50.some(v => v.size === 95 * 1024 * 1024), 'Includes large 95 MB video file test cases');
 
   // -------------------------------------------------------------
   // TEST GROUP 2: Adaptive Concurrency Engine

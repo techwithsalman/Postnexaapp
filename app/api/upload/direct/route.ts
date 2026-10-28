@@ -34,9 +34,15 @@ export async function PUT(req: NextRequest) {
 
     const contentLength = req.headers.get('content-length');
     const size = contentLength ? parseInt(contentLength, 10) : 0;
-    if (size > 500 * 1024 * 1024) {
+    if (!contentLength || isNaN(size) || size <= 0) {
       return NextResponse.json(
-        { error: 'File exceeds 500MB upload limit' },
+        { error: 'A valid positive Content-Length header is required for streaming uploads' },
+        { status: 400 }
+      );
+    }
+    if (size > 100 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'File exceeds the 100 MB streaming upload limit supported by Cloudflare Worker' },
         { status: 413 }
       );
     }
@@ -49,15 +55,32 @@ export async function PUT(req: NextRequest) {
     const rawMime = req.headers.get('content-type') || 'application/octet-stream';
     const normalizedMime = resolveMimeType(objectKey, rawMime);
 
-    // Direct zero-memory streaming to Cloudflare R2 bucket binding
-    await bucket.put(objectKey, bodyStream, {
-      httpMetadata: {
-        contentType: normalizedMime,
-      },
-      customMetadata: {
-        workspaceId: session.workspaceId,
-      },
-    });
+    // Concurrently pipe body into FixedLengthStream and stream to Cloudflare R2
+    // Strictly enforces that actual streamed bytes match declared size without swallowing errors
+    if (typeof (globalThis as any).FixedLengthStream !== 'undefined') {
+      const { readable, writable } = new (globalThis as any).FixedLengthStream(size);
+      await Promise.all([
+        bucket.put(objectKey, readable, {
+          httpMetadata: {
+            contentType: normalizedMime,
+          },
+          customMetadata: {
+            workspaceId: session.workspaceId,
+          },
+        }),
+        bodyStream.pipeTo(writable),
+      ]);
+    } else {
+      // Fallback for non-Cloudflare environments (e.g. local dev / tests)
+      await bucket.put(objectKey, bodyStream, {
+        httpMetadata: {
+          contentType: normalizedMime,
+        },
+        customMetadata: {
+          workspaceId: session.workspaceId,
+        },
+      });
+    }
 
     return NextResponse.json({
       success: true,

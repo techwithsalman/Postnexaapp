@@ -49,12 +49,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const MAX_FILE_SIZE = 500 * 1024 * 1024; // 500 MB maximum for Cloudflare R2 direct uploads
+    const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100 MB maximum supported by Cloudflare Worker streaming uploads
     const fileSize = size || 10 * 1024 * 1024; // Default 10MB check if unprovided
 
     if (fileSize > MAX_FILE_SIZE) {
       return NextResponse.json(
-        { error: 'File is too large. Maximum size is 500 MB.' },
+        { error: 'File size exceeds the 100 MB upload limit supported by the streaming server. Please upload videos up to 100 MB.' },
         { status: 413 }
       );
     }
