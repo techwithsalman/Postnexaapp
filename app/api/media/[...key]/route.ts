@@ -34,7 +34,18 @@ export async function GET(
     const rangeHeader = req.headers.get('range');
     const options: any = {};
     if (rangeHeader) {
-      options.range = req.headers;
+      const match = rangeHeader.match(/bytes=(\d+)-(\d+)?/);
+      if (match) {
+        const start = parseInt(match[1], 10);
+        if (match[2]) {
+          const end = parseInt(match[2], 10);
+          options.range = { offset: start, length: end - start + 1 };
+        } else {
+          options.range = { offset: start };
+        }
+      } else {
+        options.range = req.headers;
+      }
     }
 
     const object = await bucket.get(cleanKey, options);

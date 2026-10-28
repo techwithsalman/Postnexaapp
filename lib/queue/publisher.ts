@@ -897,6 +897,10 @@ export class PublishingEngine {
           }
 
           console.log(`[QUEUE] Updating platform status... (${postStatus})`);
+          const updatedMetaString = result.updatedMetadata
+            ? JSON.stringify({ ...metadataObj, ...result.updatedMetadata })
+            : undefined;
+
           await prisma.platformPost.update({
             where: { id: pPost.id },
             data: {
@@ -904,6 +908,7 @@ export class PublishingEngine {
               externalPostId: result.externalPostId || currentPlatformPost.externalPostId,
               externalPostUrl: result.externalPostUrl || null,
               errorMessage: result.statusMessage || null,
+              ...(updatedMetaString ? { metadata: updatedMetaString } : {}),
             },
           });
 
@@ -953,11 +958,16 @@ export class PublishingEngine {
 
             console.warn(`[PublishingEngine] PlatformPost ${pPost.id} (${pPost.platform}) retryable error on attempt ${currentAttempts}/${maxAttempts}. Next retry at ${nextScheduledAt.toISOString()}. Error: ${errMsg}`);
 
+            const retryMetaString = result.updatedMetadata
+              ? JSON.stringify({ ...metadataObj, ...result.updatedMetadata })
+              : undefined;
+
             await prisma.platformPost.update({
               where: { id: pPost.id },
               data: {
                 status: 'RETRYING',
                 errorMessage: `Retry scheduled (${currentAttempts}/${maxAttempts}): ${errMsg}`,
+                ...(retryMetaString ? { metadata: retryMetaString } : {}),
               },
             });
 

@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import {
   ISocialPlatformAdapter,
   SocialPlatformType,
@@ -11,6 +13,7 @@ import {
 } from '../types';
 import { DEMO_SOCIAL_ACCOUNT_BY_PLATFORM } from '../../lib/platforms';
 import { getEnv } from '../../lib/env';
+import { getR2Bucket } from '../../lib/storage/r2';
 
 
 function getYouTubeMimeType(payload: any) {
@@ -25,6 +28,164 @@ function getYouTubeMimeType(payload: any) {
   if (filename.includes('.m4v')) return 'video/x-m4v';
   
   return 'application/octet-stream';
+}
+
+export function extractR2ObjectKey(mediaUrl?: string): string | null {
+  if (!mediaUrl) return null;
+  if (mediaUrl.includes('workspaces/')) {
+    const wsIdx = mediaUrl.indexOf('workspaces/');
+    return mediaUrl.substring(wsIdx).split('?')[0].replace(/^\/+/, '');
+  }
+  return null;
+}
+
+export async function readMediaChunk(
+  mediaUrl: string | undefined,
+  offset: number,
+  length: number
+): Promise<Buffer | null> {
+  const r2Key = extractR2ObjectKey(mediaUrl);
+
+  // 1. Cloudflare R2 Native Bucket Binding (zero-network loopback, high-performance binary read)
+  if (r2Key) {
+    try {
+      const bucket = getR2Bucket();
+      if (bucket && typeof bucket.get === 'function') {
+        const r2Obj = await bucket.get(r2Key, {
+          range: { offset, length },
+        });
+        if (r2Obj) {
+          const ab = await r2Obj.arrayBuffer();
+          const buf = Buffer.from(ab);
+          if (buf.length > 0) {
+            return buf;
+          }
+        }
+      }
+    } catch (r2Err: any) {
+      console.warn('[YouTube Storage Read] Failed to read chunk from R2 binding:', r2Err?.message || r2Err);
+    }
+  }
+
+  // 2. Local filesystem fallback (for local development / unit tests)
+  if (mediaUrl) {
+    let cleanPath = mediaUrl;
+    if (cleanPath.startsWith('http://') || cleanPath.startsWith('https://')) {
+      try {
+        cleanPath = new URL(cleanPath).pathname;
+      } catch {
+        // ignore
+      }
+    }
+    cleanPath = cleanPath.replace(/^\//, '');
+
+    if (typeof fs?.existsSync === 'function' && typeof process?.cwd === 'function') {
+      const candidate0 = fs.existsSync(mediaUrl) ? mediaUrl : fs.existsSync(cleanPath) ? cleanPath : null;
+      const candidate1 = path.join(process.cwd(), 'public', cleanPath);
+      const candidate2 = path.join(process.cwd(), cleanPath);
+      const targetPath = candidate0 || (fs.existsSync(candidate1) ? candidate1 : fs.existsSync(candidate2) ? candidate2 : null);
+
+      if (targetPath && typeof fs?.openSync === 'function' && typeof fs?.readSync === 'function') {
+        try {
+          const fd = fs.openSync(targetPath, 'r');
+          const chunkBuf = Buffer.alloc(length);
+          const bytesRead = fs.readSync(fd, chunkBuf, 0, length, offset);
+          fs.closeSync(fd);
+          if (bytesRead > 0) {
+            return chunkBuf.subarray(0, bytesRead);
+          }
+        } catch (fsErr: any) {
+          console.warn('[YouTube Storage Read] Failed to read chunk from local filesystem:', fsErr?.message || fsErr);
+        }
+      }
+    }
+  }
+
+  // 3. Remote HTTP fallback with Range header
+  if (mediaUrl && (mediaUrl.startsWith('http://') || mediaUrl.startsWith('https://'))) {
+    try {
+      const rangeEnd = offset + length - 1;
+      const res = await fetch(mediaUrl, {
+        headers: {
+          Range: `bytes=${offset}-${rangeEnd}`,
+        },
+      });
+      if (res.ok) {
+        const ab = await res.arrayBuffer();
+        const buf = Buffer.from(ab);
+        if (buf.length > 0) {
+          return buf;
+        }
+      }
+    } catch (httpErr: any) {
+      console.warn('[YouTube Storage Read] Remote HTTP chunk fetch failed:', httpErr?.message || httpErr);
+    }
+  }
+
+  return null;
+}
+
+export async function resolveTotalMediaSize(
+  payload: PublishPayload,
+  r2ObjectKey: string | null
+): Promise<number> {
+  // 1. From payload metadata (injected by publisher from MediaAsset.size)
+  if (payload.metadata?.youtubeUploadTotalSize && Number(payload.metadata.youtubeUploadTotalSize) > 0) {
+    return Number(payload.metadata.youtubeUploadTotalSize);
+  }
+  if (payload.metadata?.mediaSize && Number(payload.metadata.mediaSize) > 0) {
+    return Number(payload.metadata.mediaSize);
+  }
+
+  // 2. From R2 bucket binding head
+  if (r2ObjectKey) {
+    try {
+      const bucket = getR2Bucket();
+      if (bucket && typeof bucket.head === 'function') {
+        const headObj = await bucket.head(r2ObjectKey);
+        if (headObj && typeof headObj.size === 'number' && headObj.size > 0) {
+          return headObj.size;
+        }
+      }
+    } catch (r2Err: any) {
+      console.warn('[YouTube] Failed to head R2 object:', r2Err?.message || r2Err);
+    }
+  }
+
+  // 3. Local filesystem
+  if (payload.mediaUrl) {
+    let cleanPath = payload.mediaUrl;
+    if (cleanPath.startsWith('http://') || cleanPath.startsWith('https://')) {
+      try { cleanPath = new URL(cleanPath).pathname; } catch {}
+    }
+    cleanPath = cleanPath.replace(/^\//, '');
+    if (typeof fs?.existsSync === 'function' && typeof process?.cwd === 'function') {
+      const candidate0 = fs.existsSync(payload.mediaUrl) ? payload.mediaUrl : fs.existsSync(cleanPath) ? cleanPath : null;
+      const candidate1 = path.join(process.cwd(), 'public', cleanPath);
+      const candidate2 = path.join(process.cwd(), cleanPath);
+      const targetPath = candidate0 || (fs.existsSync(candidate1) ? candidate1 : fs.existsSync(candidate2) ? candidate2 : null);
+      if (targetPath && typeof fs?.statSync === 'function') {
+        const size = fs.statSync(targetPath).size;
+        if (size > 0) return size;
+      }
+    }
+  }
+
+  // 4. Remote HTTP HEAD
+  if (payload.mediaUrl && (payload.mediaUrl.startsWith('http://') || payload.mediaUrl.startsWith('https://'))) {
+    try {
+      const headRes = await fetch(payload.mediaUrl, { method: 'HEAD' });
+      const cl = headRes.headers.get('content-length');
+      if (cl) {
+        const parsed = parseInt(cl, 10);
+        if (!isNaN(parsed) && parsed > 0) return parsed;
+      }
+    } catch (headErr: any) {
+      console.warn('[YouTube] Remote HEAD size request failed:', headErr?.message || headErr);
+    }
+  }
+
+  return 0;
 }
 
 export class YouTubeAdapter implements ISocialPlatformAdapter {
@@ -138,6 +299,7 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
 
     if (
       payload.isMock ||
+      !payload.accessToken ||
       payload.accessToken.startsWith('mock_') ||
       getEnv('MOCK_API_MODE') === 'true' ||
       (isStagingGuard && !isLiveAllowed)
@@ -154,64 +316,145 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
       };
     }
 
+    // Idempotency Guard: If externalPostId already exists, never re-initialize or re-upload. Check status directly!
+    const existingVideoId = payload.existingExternalPostId || payload.metadata?.externalPostId;
+    if (existingVideoId) {
+      console.log(`[YOUTUBE] existingExternalPostId (${existingVideoId}) already present. Skipping initialization & upload. Querying publish status directly.`);
+      const statusRes = await this.getPostStatus(existingVideoId, payload.accessToken || '');
+      if (statusRes.status === 'PUBLISHED') {
+        return {
+          success: true,
+          status: 'PUBLISHED',
+          externalPostId: existingVideoId,
+          externalPostUrl: `https://www.youtube.com/watch?v=${existingVideoId}`,
+          publishedAt: new Date(),
+          updatedMetadata: { youtubeUploadUrl: null },
+        };
+      } else if (statusRes.status === 'PROCESSING') {
+        return {
+          success: true,
+          status: 'PROCESSING',
+          externalPostId: existingVideoId,
+          externalPostUrl: `https://www.youtube.com/watch?v=${existingVideoId}`,
+        };
+      } else {
+        return {
+          success: false,
+          errorCode: 'YOUTUBE_POST_FAILED',
+          errorMessage: 'YouTube reported video processing failed or rejected',
+        };
+      }
+    }
+
     try {
       if (!payload.mediaUrl) {
-         return {
-           success: false,
-           errorCode: 'YOUTUBE_NO_MEDIA',
-           errorMessage: 'Media is required for YouTube upload',
-         };
+        return {
+          success: false,
+          errorCode: 'YOUTUBE_NO_MEDIA',
+          errorMessage: 'Media is required for YouTube upload',
+        };
       }
 
-      const resolvedMimeType = getYouTubeMimeType(payload);
-        
-        console.log('[YOUTUBE] Diagnostic Upload Info:');
-        console.log('[YOUTUBE] media category:', payload.mediaType);
-        console.log('[YOUTUBE] stored mime type:', payload.metadata?.mediaMimeType);
-        console.log('[YOUTUBE] resolved mime type:', resolvedMimeType);
-        console.log('[YOUTUBE] filename:', payload.metadata?.mediaFilename);
-        console.log('[YOUTUBE] X-Upload-Content-Type:', resolvedMimeType);
-        
-        let uploadUrl = payload.metadata?.youtubeUploadUrl;
-      let totalSize = payload.metadata?.youtubeUploadTotalSize || payload.metadata?.mediaSize || 0;
-      
-      // Step 1: Initialize Resumable Upload Session if it doesn't exist
-      if (!uploadUrl) {
-        // Find exact total size robustly: DB -> HEAD -> Fallback
-          totalSize = payload.metadata?.youtubeUploadTotalSize || payload.metadata?.mediaSize || 0;
-          
-          if (!totalSize) {
-            try {
-              const headRes = await fetch(payload.mediaUrl, { method: 'HEAD' });
-              totalSize = parseInt(headRes.headers.get('content-length') || '0', 10);
-            } catch (err) {
-              console.error('[YOUTUBE] HEAD request failed:', err);
-            }
-          }
-          
-          console.log('[YOUTUBE] total size:', totalSize);
-          
-          if (!totalSize || isNaN(totalSize) || totalSize === 0) {
-             console.error('[YOUTUBE] Size resolution failed:', {
-               mediaUrl: payload.mediaUrl,
-               dbByteSize: payload.metadata?.mediaSize,
-               r2ContentLength: totalSize,
-               sizeSource: 'Failed'
-             });
-             return { success: false, errorCode: 'MEDIA_ERROR', errorMessage: 'Could not determine media size.' };
-          }
+      return await this.uploadVideo(payload);
+    } catch (error: any) {
+      return {
+        success: false,
+        errorCode: 'YOUTUBE_ERROR',
+        errorMessage: error?.message || 'YouTube upload error',
+      };
+    }
+  }
 
-        const videoTitle = payload.metadata?.youtubeTitle || payload.caption.slice(0, 100) || 'Untitled Video';
-        const description = payload.caption;
-        const tags = payload.hashtags ? payload.hashtags.split(/\s+/).map((t) => t.replace('#', '')) : [];
+  async uploadVideo(payload: PublishPayload): Promise<PublishResult> {
+    try {
+      const resolvedMimeType = getYouTubeMimeType(payload);
+      const r2ObjectKey = extractR2ObjectKey(payload.mediaUrl);
+      const totalSize = await resolveTotalMediaSize(payload, r2ObjectKey);
+
+      console.log('[YOUTUBE] Diagnostic Upload Info:');
+      console.log('[YOUTUBE] media category:', payload.mediaType);
+      console.log('[YOUTUBE] stored mime type:', payload.metadata?.mediaMimeType);
+      console.log('[YOUTUBE] resolved mime type:', resolvedMimeType);
+      console.log('[YOUTUBE] filename:', payload.metadata?.mediaFilename);
+      console.log('[YOUTUBE] X-Upload-Content-Type:', resolvedMimeType);
+      console.log('[YOUTUBE] resolved total size:', totalSize);
+
+      if (!totalSize || isNaN(totalSize) || totalSize <= 0) {
+        console.error('[YOUTUBE] Size resolution failed:', {
+          mediaUrl: payload.mediaUrl,
+          dbByteSize: payload.metadata?.mediaSize,
+          totalSize,
+        });
+        return {
+          success: false,
+          errorCode: 'MEDIA_ERROR',
+          errorMessage: 'Could not determine media size for YouTube upload.',
+        };
+      }
+
+      let uploadUrl = payload.metadata?.youtubeUploadUrl;
+      let nextByte = 0;
+
+      // Step 1: If an existing resumable uploadUrl is supplied, query current status from Google
+      if (uploadUrl) {
+        console.log('[YOUTUBE] Querying status of existing resumable upload session...');
+        try {
+          const statusRes = await fetch(uploadUrl, {
+            method: 'PUT',
+            headers: {
+              'Content-Range': `bytes */${totalSize}`,
+            },
+          });
+
+          if (statusRes.status === 308) {
+            const rangeHeader = statusRes.headers.get('Range') || statusRes.headers.get('range');
+            if (rangeHeader) {
+              const match = rangeHeader.match(/bytes=0-(\d+)/);
+              if (match) {
+                nextByte = parseInt(match[1], 10) + 1;
+              }
+            }
+            console.log(`[YOUTUBE] Resumable session active. Resuming from byte ${nextByte}/${totalSize}`);
+          } else if (statusRes.status === 200 || statusRes.status === 201) {
+            const videoData = await statusRes.json();
+            console.log(`[YOUTUBE] Video already completely uploaded! Video ID: ${videoData?.id}`);
+            if (payload.onPostInitialized && videoData?.id) {
+              await payload.onPostInitialized(videoData.id);
+            }
+            return {
+              success: true,
+              status: 'PROCESSING',
+              externalPostId: videoData.id,
+              externalPostUrl: `https://www.youtube.com/watch?v=${videoData.id}`,
+              publishedAt: new Date(),
+              updatedMetadata: { youtubeUploadUrl: null },
+            };
+          } else {
+            console.warn(`[YOUTUBE] Existing resumable session invalid or expired (HTTP ${statusRes.status}). Initializing fresh session.`);
+            uploadUrl = null;
+            nextByte = 0;
+          }
+        } catch (statusErr: any) {
+          console.warn('[YOUTUBE] Failed to query status of existing session:', statusErr?.message || statusErr);
+          uploadUrl = null;
+          nextByte = 0;
+        }
+      }
+
+      // Step 2: Initialize fresh Resumable Upload Session if needed
+      if (!uploadUrl) {
+        const videoTitle = payload.metadata?.youtubeTitle || payload.caption?.slice(0, 100) || 'Untitled Video';
+        const description = payload.caption || '';
+        const tags = payload.hashtags ? payload.hashtags.split(/\s+/).map((t) => t.replace('#', '')).filter(Boolean) : [];
         const privacyStatus = (payload.visibility || 'public').toLowerCase();
 
+        console.log(`[YOUTUBE] Initializing fresh resumable upload session for ${totalSize} bytes...`);
         const initRes = await fetch(
           'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
           {
             method: 'POST',
             headers: {
-              Authorization: `Bearer ${payload.accessToken}`,
+              Authorization: `Bearer ${payload.accessToken || ''}`,
               'Content-Type': 'application/json; charset=UTF-8',
               'X-Upload-Content-Length': totalSize.toString(),
               'X-Upload-Content-Type': resolvedMimeType,
@@ -233,114 +476,122 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
 
         if (!initRes.ok) {
           const err = await initRes.json().catch(() => ({}));
+          console.error('[YOUTUBE] Resumable init failed:', initRes.status, err);
           return {
             success: false,
             errorCode: 'YOUTUBE_INIT_FAILED',
-            errorMessage: err?.error?.message || 'Failed to initialize YouTube video upload',
+            errorMessage: err?.error?.message || `Failed to initialize YouTube video upload (HTTP ${initRes.status})`,
           };
         }
 
         uploadUrl = initRes.headers.get('Location');
         if (!uploadUrl) {
-           return {
-              success: false,
-              errorCode: 'YOUTUBE_NO_LOCATION',
-              errorMessage: 'Upload location missing from initialization response',
-           };
-        }
-      }
-
-      // Step 2: Upload a chunk
-      // Check current status of upload to find out where to resume
-      const statusRes = await fetch(uploadUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Range': `bytes */${totalSize}`,
-        }
-      });
-      
-      let nextByte = 0;
-      if (statusRes.status === 308) {
-         const range = statusRes.headers.get('range'); // e.g. "bytes=0-42"
-         if (range) {
-           nextByte = parseInt(range.split('-')[1], 10) + 1;
-         }
-      } else if (!statusRes.ok) {
-         // Resumable session might be dead or upload finished
-         const err = await statusRes.json().catch(() => ({}));
-         return {
+          return {
             success: false,
-            errorCode: 'YOUTUBE_SESSION_ERROR',
-            errorMessage: err?.error?.message || 'Resumable upload session invalid',
-         };
-      } else {
-         // It's already completed?
-         const videoData = await statusRes.json();
-         return {
-            success: true,
-            status: 'PROCESSING',
-            externalPostId: videoData.id,
-            externalPostUrl: `https://www.youtube.com/watch?v=${videoData.id}`,
-            publishedAt: new Date(),
-            updatedMetadata: { youtubeUploadUrl: null }
-         };
+            errorCode: 'YOUTUBE_NO_LOCATION',
+            errorMessage: 'Upload location missing from YouTube initialization response',
+          };
+        }
+        nextByte = 0;
       }
 
-      // We upload in chunks of 5MB
-      const chunkSize = 5 * 1024 * 1024;
-      const endByte = Math.min(nextByte + chunkSize - 1, totalSize - 1);
-      const contentRange = `bytes ${nextByte}-${endByte}/${totalSize}`;
+      // Step 3: Upload chunks in loop until completion
+      // YouTube requires chunk sizes to be a multiple of 256 KB (262,144 bytes).
+      // We use 5 MB chunks (5 * 1024 * 1024 = 5,242,880 = 20 * 256 KB).
+      const CHUNK_SIZE = 5 * 1024 * 1024;
+      let videoData: any = null;
 
-      const chunkRes = await fetch(payload.mediaUrl, {
-         headers: { Range: `bytes=${nextByte}-${endByte}` }
-      });
+      while (nextByte < totalSize) {
+        const endByte = Math.min(nextByte + CHUNK_SIZE - 1, totalSize - 1);
+        const chunkSizeToRead = endByte - nextByte + 1;
+        const contentRange = `bytes ${nextByte}-${endByte}/${totalSize}`;
 
-      if (!chunkRes.ok) {
-         return {
+        console.log(`[YOUTUBE] Transferring chunk: ${contentRange} (${chunkSizeToRead} bytes)`);
+
+        const chunkBuffer = await readMediaChunk(payload.mediaUrl, nextByte, chunkSizeToRead);
+        if (!chunkBuffer || chunkBuffer.length === 0) {
+          console.error(`[YOUTUBE] Failed to read chunk from storage at offset ${nextByte}, length ${chunkSizeToRead}`);
+          return {
             success: false,
             errorCode: 'YOUTUBE_MEDIA_READ_ERROR',
             errorMessage: 'Failed to read media chunk from storage',
-         };
+            updatedMetadata: {
+              youtubeUploadUrl: uploadUrl,
+              youtubeUploadTotalSize: totalSize,
+            },
+          };
+        }
+
+        const uploadRes = await fetch(uploadUrl, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': resolvedMimeType,
+            'Content-Length': chunkBuffer.length.toString(),
+            'Content-Range': contentRange,
+          },
+          body: new Uint8Array(chunkBuffer),
+        });
+
+        if (uploadRes.status === 308) {
+          const rangeHeader = uploadRes.headers.get('Range') || uploadRes.headers.get('range');
+          if (rangeHeader) {
+            const rangeMatch = rangeHeader.match(/bytes=0-(\d+)/);
+            if (rangeMatch) {
+              nextByte = parseInt(rangeMatch[1], 10) + 1;
+            } else {
+              nextByte = endByte + 1;
+            }
+          } else {
+            nextByte = endByte + 1;
+          }
+          console.log(`[YOUTUBE] Chunk accepted. Next byte: ${nextByte}/${totalSize}`);
+        } else if (uploadRes.status === 200 || uploadRes.status === 201) {
+          videoData = await uploadRes.json();
+          console.log(`[YOUTUBE] All chunks uploaded successfully! Video ID: ${videoData?.id}`);
+          break;
+        } else {
+          const uploadErr = await uploadRes.json().catch(() => ({}));
+          console.error('[YOUTUBE] Chunk upload failed:', uploadRes.status, uploadErr);
+          return {
+            success: false,
+            errorCode: 'YOUTUBE_UPLOAD_FAILED',
+            errorMessage: uploadErr?.error?.message || `YouTube chunk upload failed with HTTP ${uploadRes.status}`,
+            updatedMetadata: {
+              youtubeUploadUrl: uploadUrl,
+              youtubeUploadTotalSize: totalSize,
+            },
+          };
+        }
       }
 
-      const chunkBuffer = Buffer.from(await chunkRes.arrayBuffer());
+      if (videoData && videoData.id) {
+        if (payload.onPostInitialized) {
+          try {
+            await payload.onPostInitialized(videoData.id);
+          } catch (initCbErr) {
+            console.warn('[YOUTUBE] onPostInitialized callback error:', initCbErr);
+          }
+        }
 
-      const uploadRes = await fetch(uploadUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': resolvedMimeType,
-          'Content-Length': chunkBuffer.length.toString(),
-          'Content-Range': contentRange,
+        return {
+          success: true,
+          status: 'PROCESSING',
+          externalPostId: videoData.id,
+          externalPostUrl: `https://www.youtube.com/watch?v=${videoData.id}`,
+          publishedAt: new Date(),
+          updatedMetadata: { youtubeUploadUrl: null },
+        };
+      }
+
+      return {
+        success: false,
+        errorCode: 'YOUTUBE_UPLOAD_INCOMPLETE',
+        errorMessage: 'YouTube upload finished without returning a valid video ID',
+        updatedMetadata: {
+          youtubeUploadUrl: uploadUrl,
+          youtubeUploadTotalSize: totalSize,
         },
-        body: chunkBuffer,
-      });
-
-      if (uploadRes.status === 308) {
-         // Upload incomplete, we need to schedule next chunk
-         return {
-            success: true,
-            status: 'UPLOADING',
-            updatedMetadata: { youtubeUploadUrl: uploadUrl, youtubeUploadTotalSize: totalSize }
-         };
-      } else if (uploadRes.ok) {
-         // Upload complete
-         const videoData = await uploadRes.json();
-         return {
-           success: true,
-           status: 'PROCESSING',
-           externalPostId: videoData.id,
-           externalPostUrl: `https://www.youtube.com/watch?v=${videoData.id}`,
-           publishedAt: new Date(),
-           updatedMetadata: { youtubeUploadUrl: null }
-         };
-      } else {
-         const uploadErr = await uploadRes.json().catch(() => ({}));
-         return {
-           success: false,
-           errorCode: 'YOUTUBE_UPLOAD_FAILED',
-           errorMessage: uploadErr?.error?.message || 'Failed to upload video chunk to YouTube',
-         };
-      }
+      };
     } catch (error: any) {
       return {
         success: false,
