@@ -627,14 +627,16 @@ export class PublishingEngine {
 
         let finalAccessToken = decryptedToken;
 
-        // Auto-refresh TikTok token if near or past expiration before publishing
+        // Auto-refresh TikTok or YouTube token if near/past expiration or flagged EXPIRED before publishing
         if ((platformType === 'TIKTOK' || platformType === 'YOUTUBE') && pPost.socialAccount.token) {
           const tokenRecord = pPost.socialAccount.token;
           const isNearOrPastExpiry =
             tokenRecord.expiresAt &&
             new Date(tokenRecord.expiresAt).getTime() <= Date.now() + 5 * 60 * 1000;
+          const isMarkedExpired = pPost.socialAccount.status === 'EXPIRED';
+          const needsRefresh = isNearOrPastExpiry || isMarkedExpired;
 
-          if (isNearOrPastExpiry && tokenRecord.refreshToken) {
+          if (needsRefresh && tokenRecord.refreshToken) {
             try {
               const decryptedRefreshToken = decryptToken(tokenRecord.refreshToken);
               const refreshRes = await adapter.refreshToken(decryptedRefreshToken);
@@ -658,9 +660,28 @@ export class PublishingEngine {
                   },
                 });
 
+                // Update SocialAccount status to CONNECTED in both database and in-memory object
+                // only after verified successful token refresh
+                await prisma.socialAccount.update({
+                  where: { id: pPost.socialAccountId },
+                  data: {
+                    status: 'CONNECTED',
+                    updatedAt: new Date(),
+                  },
+                });
+
+                pPost.socialAccount.status = 'CONNECTED';
+                if (pPost.socialAccount.token) {
+                  pPost.socialAccount.token.accessToken = newEncryptedAccess;
+                  pPost.socialAccount.token.refreshToken = newEncryptedRefresh;
+                  pPost.socialAccount.token.expiresAt = newExpiresAt;
+                }
+
                 console.log(
-                  `[Queue Publisher] Successfully refreshed expired ${platformType} token for @${pPost.socialAccount.username}`
+                  `[Queue Publisher] Successfully refreshed expired ${platformType} token and restored status to CONNECTED for @${pPost.socialAccount.username}`
                 );
+              } else {
+                throw new Error(`Invalid or empty token refresh response from ${platformType} OAuth provider`);
               }
             } catch (refreshErr: any) {
               console.error(
@@ -672,6 +693,7 @@ export class PublishingEngine {
                 where: { id: pPost.socialAccountId },
                 data: { status: 'EXPIRED' },
               });
+              pPost.socialAccount.status = 'EXPIRED';
 
               throw new Error(
                 `${platformType} session for @${pPost.socialAccount.username} has expired and could not be refreshed. Please reconnect account in Social Accounts.`
