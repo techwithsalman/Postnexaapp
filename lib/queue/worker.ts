@@ -60,8 +60,9 @@ export async function processDueScheduledPosts() {
     take: 10,
   });
 
+  let overdueCount = 0;
   if (!allowOverdueAutoPublish) {
-    const overdueCount = await prisma.contentPost.count({
+    overdueCount = await prisma.contentPost.count({
       where: {
         status: 'SCHEDULED',
         scheduledFor: { lt: recentWindowStart },
@@ -153,6 +154,7 @@ export async function processDueScheduledPosts() {
 
   return {
     processedCount: claimedCount,
+    overdueSkippedCount: overdueCount,
     results,
     cleanupSummary,
   };

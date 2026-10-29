@@ -10,6 +10,7 @@
 .env.test.local
 .env.production.local
 .env.local
+.dev.vars*
 !.env.example
 !.env.staging.example
 
@@ -40,6 +41,7 @@ backups/
 /uploads/
 /public/uploads/
 /tmp/
+scratch/
 
 # Logs & Diagnostic Dumps
 *.log

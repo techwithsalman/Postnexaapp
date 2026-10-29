@@ -6,7 +6,11 @@ import { useRouter } from 'next/navigation';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { PlatformIcon } from '@/components/ui/PlatformIcons';
 import { MediaThumbnail } from '@/components/ui/MediaThumbnail';
-import { getStatusColorClasses } from '@/lib/post-status';
+import {
+  getStatusColorClasses,
+  isPostOverdue,
+  sanitizeErrorMessage,
+} from '@/lib/post-status';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -16,7 +20,9 @@ import {
   X,
   Play,
   FileText,
-  AlertCircle
+  AlertCircle,
+  AlertTriangle,
+  ExternalLink,
 } from 'lucide-react';
 import {
   WORKSPACE_TIMEZONE,
@@ -47,6 +53,7 @@ interface PostItem {
     platform: string;
     status: string;
     errorMessage?: string | null;
+    externalPostUrl?: string | null;
     socialAccountId?: string;
     socialAccount?: {
       id: string;
@@ -164,12 +171,20 @@ export default function CalendarPage() {
     if (!post.scheduledFor) return getTodayDateKey(getPostTimezone(post));
     return getDateKeyInTimeZone(post.scheduledFor, getPostTimezone(post));
   };
+
+  const overdueCount = useMemo(() => {
+    return posts.filter(
+      (p) =>
+        isPostOverdue(p.scheduledFor, 30) &&
+        (p.status.toUpperCase() === 'SCHEDULED' || p.status.toUpperCase() === 'QUEUED')
+    ).length;
+  }, [posts]);
   
   // Unique Accounts for filter
   const uniqueAccounts = useMemo(() => {
     const accs = new Map();
-    posts.forEach(post => {
-      post.platformPosts.forEach(pp => {
+    posts.forEach((post) => {
+      post.platformPosts.forEach((pp) => {
         if (pp.socialAccount) accs.set(pp.socialAccount.id, pp.socialAccount);
       });
     });
@@ -178,23 +193,32 @@ export default function CalendarPage() {
 
   // Filter posts
   const filteredPosts = useMemo(() => {
-    return posts.filter(post => {
+    return posts.filter((post) => {
+      const isOverdue =
+        isPostOverdue(post.scheduledFor, 30) &&
+        (post.status.toUpperCase() === 'SCHEDULED' || post.status.toUpperCase() === 'QUEUED');
+
       // 1. Status Filter
       if (statusFilter !== 'ALL') {
-        const hasMatchingStatus = post.status.toUpperCase() === statusFilter || 
-                                  post.platformPosts.some(p => p.status.toUpperCase() === statusFilter);
-        if (!hasMatchingStatus) return false;
+        if (statusFilter === 'OVERDUE') {
+          if (!isOverdue) return false;
+        } else {
+          const hasMatchingStatus =
+            post.status.toUpperCase() === statusFilter || 
+            post.platformPosts.some((p) => p.status.toUpperCase() === statusFilter);
+          if (!hasMatchingStatus) return false;
+        }
       }
       
       // 2. Platform Filter
       if (platformFilter !== 'ALL') {
-        const hasPlatform = post.platformPosts.some(p => p.platform.toUpperCase() === platformFilter);
+        const hasPlatform = post.platformPosts.some((p) => p.platform.toUpperCase() === platformFilter);
         if (!hasPlatform) return false;
       }
 
       // 3. Account Filter
       if (accountFilter !== 'ALL') {
-        const hasAccount = post.platformPosts.some(p => p.socialAccountId === accountFilter);
+        const hasAccount = post.platformPosts.some((p) => p.socialAccountId === accountFilter);
         if (!hasAccount) return false;
       }
 
@@ -212,7 +236,7 @@ export default function CalendarPage() {
     });
     
     // Sort posts within each date
-    Object.keys(grouped).forEach(k => {
+    Object.keys(grouped).forEach((k) => {
       grouped[k].sort((a, b) => {
         if (!a.scheduledFor) return 1;
         if (!b.scheduledFor) return -1;
@@ -246,8 +270,8 @@ export default function CalendarPage() {
 
   const selectedDatePosts = postsByDate[selectedDateKey] || [];
 
-  const renderStatusBadge = (status: string) => {
-    const conf = getStatusColorClasses(status);
+  const renderStatusBadge = (status: string, isOverdue = false) => {
+    const conf = getStatusColorClasses(status, isOverdue);
     return (
       <span className={`px-2 py-0.5 text-[9px] uppercase font-bold rounded-md ${conf.badge}`}>
         {conf.label}
@@ -259,7 +283,7 @@ export default function CalendarPage() {
     <AppLayout title="Content Calendar">
       <div className="max-w-[1440px] w-full mx-auto">
       {/* Calendar Hero */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-white via-[#FFF9F5] to-orange-50/50 border border-slate-200/90 mb-8 p-6 md:p-8 shadow-xs">
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-white via-[#FFF9F5] to-orange-50/50 border border-slate-200/90 mb-6 p-6 md:p-8 shadow-xs">
         <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center gap-6">
           <div className="w-14 h-14 rounded-2xl bg-[#FFF4EE] border border-orange-200 flex items-center justify-center shadow-xs shrink-0">
             <CalendarIcon className="w-7 h-7 text-[#F16A21]" />
@@ -272,11 +296,40 @@ export default function CalendarPage() {
               <h1 className="text-2xl md:text-3xl font-black text-slate-900 tracking-tight">Content Calendar</h1>
             </div>
             <p className="text-slate-600 max-w-xl text-sm md:text-base">
-              Plan, manage, and schedule your multi-platform social media broadcasts.
+              Plan, manage, and inspect your multi-platform broadcasts. Scheduled times rendered in <strong className="text-slate-800">{WORKSPACE_TIMEZONE} (PKT)</strong>.
             </p>
           </div>
         </div>
       </div>
+
+      {/* OVERDUE POSTS NOTIFICATION BANNER */}
+      {overdueCount > 0 && (
+        <div className="mb-6 p-4 rounded-2xl bg-amber-50/90 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-700 shrink-0">
+              <AlertTriangle className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs md:text-sm font-bold text-amber-900">
+                {overdueCount} Overdue Post{overdueCount > 1 ? 's' : ''} Flagged on Calendar
+              </p>
+              <p className="text-[11px] md:text-xs text-amber-800">
+                Safely protected from automatic background publishing. Highlighted in amber below.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => setStatusFilter(statusFilter === 'OVERDUE' ? 'ALL' : 'OVERDUE')}
+            className={`px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors self-start sm:self-auto ${
+              statusFilter === 'OVERDUE'
+                ? 'bg-amber-600 text-white border-amber-600'
+                : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
+            }`}
+          >
+            {statusFilter === 'OVERDUE' ? 'Show All' : `Filter Overdue (${overdueCount})`}
+          </button>
+        </div>
+      )}
 
       {/* FILTERS */}
       <div className="bg-white border border-slate-200/90 rounded-2xl p-4 mb-6 flex flex-wrap gap-4 shadow-xs">
@@ -284,11 +337,12 @@ export default function CalendarPage() {
           <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Status</label>
           <select 
             value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value)}
+            onChange={(e) => setStatusFilter(e.target.value)}
             className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#F16A21]/20 focus:border-[#F16A21]"
           >
             <option value="ALL">All Statuses</option>
             <option value="SCHEDULED">Scheduled</option>
+            {overdueCount > 0 && <option value="OVERDUE">⚠️ Overdue ({overdueCount})</option>}
             <option value="PUBLISHED">Published</option>
             <option value="PROCESSING">Processing</option>
             <option value="FAILED">Failed</option>
@@ -300,7 +354,7 @@ export default function CalendarPage() {
           <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Platform</label>
           <select 
             value={platformFilter}
-            onChange={e => setPlatformFilter(e.target.value)}
+            onChange={(e) => setPlatformFilter(e.target.value)}
             className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#F16A21]/20 focus:border-[#F16A21]"
           >
             <option value="ALL">All Platforms</option>
@@ -317,11 +371,11 @@ export default function CalendarPage() {
           <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Account</label>
           <select 
             value={accountFilter}
-            onChange={e => setAccountFilter(e.target.value)}
+            onChange={(e) => setAccountFilter(e.target.value)}
             className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#F16A21]/20 focus:border-[#F16A21]"
           >
             <option value="ALL">All Accounts</option>
-            {uniqueAccounts.map(acc => (
+            {uniqueAccounts.map((acc) => (
               <option key={acc.id} value={acc.id}>{acc.username || acc.name}</option>
             ))}
           </select>
@@ -348,7 +402,7 @@ export default function CalendarPage() {
 
         <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200">
-            {(['MONTH', 'WEEK', 'DAY'] as const).map(mode => (
+            {(['MONTH', 'WEEK', 'DAY'] as const).map((mode) => (
               <button
                 key={mode}
                 onClick={() => setViewMode(mode)}
@@ -428,14 +482,23 @@ export default function CalendarPage() {
 
                   <div className="space-y-1.5">
                     {displayPosts.map((post) => {
-                       return (
+                      const isOverdue =
+                        isPostOverdue(post.scheduledFor, 30) &&
+                        (post.status.toUpperCase() === 'SCHEDULED' || post.status.toUpperCase() === 'QUEUED');
+                      const conf = getStatusColorClasses(post.status, isOverdue);
+
+                      return (
                         <div
                           key={post.id}
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelectedPost(post);
                           }}
-                          className="flex items-center gap-1.5 p-1.5 rounded-lg bg-slate-50 border border-slate-200 hover:border-[#F16A21]/50 transition-colors shadow-2xs"
+                          className={`flex items-center gap-1.5 p-1.5 rounded-lg border transition-colors shadow-2xs ${
+                            isOverdue
+                              ? 'bg-amber-50/80 border-amber-300 hover:border-amber-400'
+                              : 'bg-slate-50 border-slate-200 hover:border-[#F16A21]/50'
+                          }`}
                         >
                           <div className="flex -space-x-1 shrink-0">
                             {post.platformPosts.slice(0, 2).map((p, idx) => (
@@ -450,12 +513,17 @@ export default function CalendarPage() {
                           <span className="text-[10px] text-slate-700 font-medium truncate flex-1">
                             {post.scheduledFor ? formatTimeInTimeZone(post.scheduledFor, getPostTimezone(post)) : 'Draft'}
                           </span>
+                          {isOverdue && (
+                            <span className="text-[8px] font-extrabold text-amber-800 bg-amber-200/90 px-1 py-0.2 rounded shrink-0">
+                              Overdue
+                            </span>
+                          )}
                           <div
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${getStatusColorClasses(post.status).dot}`}
-                            title={`Status: ${getStatusColorClasses(post.status).label}`}
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${conf.dot}`}
+                            title={`Status: ${conf.label}`}
                           />
                         </div>
-                       )
+                      );
                     })}
                     {remainingCount > 0 && (
                       <div className="text-[10px] font-semibold text-slate-500 hover:text-slate-800 px-1 mt-1 text-center bg-slate-100 rounded py-1 border border-slate-200">
@@ -489,16 +557,19 @@ export default function CalendarPage() {
               </div>
             ) : (
               selectedDatePosts.map((post) => {
-                const isVideo = post.mediaAsset?.mimeType?.startsWith('video/');
-                const hasRealThumbnail = !!post.mediaAsset?.thumbnailUrl;
-                const hasImageUrl = !!post.mediaAsset?.url && !isVideo;
-                const displayImageUrl = hasRealThumbnail ? post.mediaAsset!.thumbnailUrl : (hasImageUrl ? post.mediaAsset!.url : null);
-                
+                const isOverdue =
+                  isPostOverdue(post.scheduledFor, 30) &&
+                  (post.status.toUpperCase() === 'SCHEDULED' || post.status.toUpperCase() === 'QUEUED');
+
                 return (
                   <div
                     key={post.id}
                     onClick={() => setSelectedPost(post)}
-                    className="cursor-pointer p-4 rounded-2xl bg-slate-50 border border-slate-200 hover:border-[#F16A21]/60 flex items-center justify-between gap-4 transition-all shadow-xs"
+                    className={`cursor-pointer p-4 rounded-2xl border flex items-center justify-between gap-4 transition-all shadow-xs ${
+                      isOverdue
+                        ? 'bg-amber-50/50 border-amber-300 hover:border-amber-400'
+                        : 'bg-slate-50 border-slate-200 hover:border-[#F16A21]/60'
+                    }`}
                   >
                     <div className="flex items-center gap-4 min-w-0">
                       <div className="w-12 h-12 rounded-xl overflow-hidden shrink-0 bg-white border border-slate-200 flex flex-col items-center justify-center">
@@ -527,17 +598,23 @@ export default function CalendarPage() {
                           <span className="text-xs text-slate-500 font-semibold flex items-center gap-1.5">
                             <Clock className="w-3.5 h-3.5" />
                             {post.scheduledFor
-                              ? formatTimeInTimeZone(post.scheduledFor, getPostTimezone(post))
+                              ? `${formatTimeInTimeZone(post.scheduledFor, getPostTimezone(post))} (${getTimezoneLabel(getPostTimezone(post))})`
                               : ''}
                           </span>
+                          {isOverdue && (
+                            <span className="text-xs font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3 text-amber-700" />
+                              Overdue
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
                     <div className="shrink-0 flex items-center gap-2">
-                      {renderStatusBadge(post.status)}
+                      {renderStatusBadge(post.status, isOverdue)}
                     </div>
                   </div>
-                )
+                );
               })
             )}
           </div>
@@ -563,6 +640,19 @@ export default function CalendarPage() {
             </div>
 
             <div className="space-y-6">
+              {/* Overdue Alert In Modal */}
+              {isPostOverdue(selectedPost.scheduledFor, 30) &&
+                (selectedPost.status.toUpperCase() === 'SCHEDULED' || selectedPost.status.toUpperCase() === 'QUEUED') && (
+                  <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-900 flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold text-sm">Post Safely Held by Overdue Protection</p>
+                      <p className="mt-1 leading-relaxed text-amber-800">
+                        This post was scheduled more than 30 minutes in the past. To protect your social accounts from burst spam, the background scheduler skipped automatic execution. Reschedule or publish now from the Scheduled Posts queue.
+                      </p>
+                    </div>
+                  </div>
+                )}
               
               {/* Media Thumbnail */}
               {selectedPost.mediaAsset && (
@@ -589,32 +679,48 @@ export default function CalendarPage() {
                   Target Platforms ({selectedPost.platformPosts.length})
                 </span>
                 <div className="flex flex-col gap-2.5 mt-2">
-                  {selectedPost.platformPosts.map((p) => (
-                    <div
-                      key={p.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold"
-                    >
-                      <div className="flex items-center gap-2">
-                        <PlatformIcon platform={p.platform} size={16} className="w-4 h-4 rounded" />
-                        <span className="text-slate-900">{p.socialAccount?.username || p.socialAccount?.name || p.platform}</span>
+                  {selectedPost.platformPosts.map((p) => {
+                    const isPpOverdue =
+                      isPostOverdue(selectedPost.scheduledFor, 30) &&
+                      (p.status.toUpperCase() === 'SCHEDULED' || p.status.toUpperCase() === 'QUEUED');
+                    return (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <PlatformIcon platform={p.platform} size={16} className="w-4 h-4 rounded shrink-0" />
+                          <span className="text-slate-900 truncate">{p.socialAccount?.username || p.socialAccount?.name || p.platform}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {p.externalPostUrl && (
+                            <a
+                              href={p.externalPostUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-2 py-1 text-xs font-bold text-[#F16A21] bg-orange-50 hover:bg-orange-100 rounded-lg border border-orange-200 flex items-center gap-1"
+                            >
+                              <span>View Live</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                          {renderStatusBadge(p.status, isPpOverdue)}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        {renderStatusBadge(p.status)}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
-              {selectedPost.platformPosts.some(p => p.errorMessage) && (
+              {selectedPost.platformPosts.some((p) => p.errorMessage) && (
                 <div className="p-4 rounded-2xl bg-red-50 border border-red-200">
                   <span className="text-xs font-semibold text-red-700 flex items-center gap-1.5 mb-1.5">
                     <AlertCircle className="w-4 h-4" /> Errors
                   </span>
                   <div className="space-y-1">
-                    {selectedPost.platformPosts.filter(p => p.errorMessage).map(p => (
-                      <p key={p.id} className="text-xs font-bold text-red-600">
-                        {p.platform}: {p.errorMessage}
+                    {selectedPost.platformPosts.filter((p) => p.errorMessage).map((p) => (
+                      <p key={p.id} className="text-xs font-bold text-red-600 font-mono break-words">
+                        {p.platform}: {sanitizeErrorMessage(p.errorMessage)}
                       </p>
                     ))}
                   </div>
@@ -623,7 +729,7 @@ export default function CalendarPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                  <span className="text-xs font-semibold text-slate-500">Scheduled For</span>
+                  <span className="text-xs font-semibold text-slate-500">Scheduled Time</span>
                   <p className="text-sm md:text-base font-bold text-slate-900 mt-1">
                     {selectedPost.scheduledFor
                       ? `${formatDateInTimeZone(
@@ -640,9 +746,13 @@ export default function CalendarPage() {
                   </p>
                 </div>
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                  <span className="text-xs font-semibold text-slate-500">Global Status</span>
+                  <span className="text-xs font-semibold text-slate-500">Overall Status</span>
                   <div className="mt-1.5">
-                    {renderStatusBadge(selectedPost.status)}
+                    {renderStatusBadge(
+                      selectedPost.status,
+                      isPostOverdue(selectedPost.scheduledFor, 30) &&
+                        (selectedPost.status.toUpperCase() === 'SCHEDULED' || selectedPost.status.toUpperCase() === 'QUEUED')
+                    )}
                   </div>
                 </div>
               </div>

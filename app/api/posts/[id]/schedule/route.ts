@@ -52,9 +52,12 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       },
     });
 
-    // Also update all platform posts status to SCHEDULED
+    // Also update un-published platform posts status to SCHEDULED
     await prisma.platformPost.updateMany({
-      where: { contentPostId: params.id },
+      where: {
+        contentPostId: params.id,
+        status: { notIn: ['PUBLISHED', 'INBOX_DRAFT'] },
+      },
       data: { status: 'SCHEDULED', errorMessage: null },
     });
 
