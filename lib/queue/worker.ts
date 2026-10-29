@@ -13,8 +13,18 @@ export async function processDueScheduledPosts() {
   
   console.log(`\n[SCHEDULER TRIGGER] UTC: ${now.toISOString()}`);
 
+  // Safe Overdue-Post Policy:
+  // Automatically scheduled posts are only processed if their scheduled time falls within a bounded
+  // recent window (default: past 30 minutes). Posts older than 30 minutes in the past are considered
+  // OVERDUE and are safely SKIPPED from automated publishing to prevent accidental burst-posting
+  // after system pauses, maintenance, or delays.
+  // Overdue posts can only be published via explicit user action ("Publish Now") or rescheduling.
+  const overdueGraceMinutes = parseInt(process.env.SCHEDULED_GRACE_MINUTES || '30', 10);
+  const allowOverdueAutoPublish = process.env.ALLOW_OVERDUE_AUTO_PUBLISH === 'true';
+  const recentWindowStart = new Date(now.getTime() - overdueGraceMinutes * 60 * 1000);
+
   // 1. Find candidate posts:
-  // - SCHEDULED posts where scheduledFor <= now
+  // - SCHEDULED posts where scheduledFor is within [recentWindowStart, now] (or <= now if explicitly enabled)
   // - RETRYING posts where retry scheduled time / updatedAt <= now
   // - Self-heal: PROCESSING posts stuck without updates for > 5 minutes
   const dueCandidates = await prisma.contentPost.findMany({
@@ -22,9 +32,9 @@ export async function processDueScheduledPosts() {
       OR: [
         {
           status: 'SCHEDULED',
-          scheduledFor: {
-            lte: now,
-          },
+          scheduledFor: allowOverdueAutoPublish
+            ? { lte: now }
+            : { gte: recentWindowStart, lte: now },
         },
         {
           status: 'RETRYING',
@@ -49,6 +59,18 @@ export async function processDueScheduledPosts() {
     },
     take: 10,
   });
+
+  if (!allowOverdueAutoPublish) {
+    const overdueCount = await prisma.contentPost.count({
+      where: {
+        status: 'SCHEDULED',
+        scheduledFor: { lt: recentWindowStart },
+      },
+    });
+    if (overdueCount > 0) {
+      console.log(`[Queue Worker] Safely skipped ${overdueCount} overdue scheduled post(s) (scheduled > ${overdueGraceMinutes}m ago) per safe overdue-post policy.`);
+    }
+  }
 
   if (dueCandidates.length === 0) {
     console.log(`[Queue Worker] No due posts found matching status='SCHEDULED', due 'RETRYING', or stuck 'PROCESSING' as of ${now.toISOString()}`);
