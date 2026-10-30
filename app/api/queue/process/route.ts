@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { processDueScheduledPosts } from '@/lib/queue/worker';
 import { isAuthorizedCronRequest } from '@/lib/queue/cron-auth';
+import prisma from '@/lib/prisma';
 
 async function handleQueueProcessing(req: NextRequest) {
   try {
@@ -16,6 +17,25 @@ async function handleQueueProcessing(req: NextRequest) {
     console.log(`[QUEUE PROCESSOR] Authorized trigger received (source: ${callerSource}) at ${new Date().toISOString()}`);
 
     const result = await processDueScheduledPosts();
+
+    // Record verified scheduler heartbeat for operational observability & health checks
+    const defaultWorkspace = await prisma.workspace.findFirst({ select: { id: true } });
+    if (defaultWorkspace) {
+      await prisma.activityLog.create({
+        data: {
+          workspaceId: defaultWorkspace.id,
+          action: 'SCHEDULER_HEARTBEAT',
+          details: `Authenticated trigger processed from ${callerSource}`,
+          metadata: JSON.stringify({
+            processedCount: result.processedCount,
+            overdueSkippedCount: result.overdueSkippedCount,
+            callerSource,
+            timestamp: new Date().toISOString(),
+          }),
+        },
+      }).catch(() => {});
+    }
+
     return NextResponse.json({
       success: true,
       timestamp: new Date().toISOString(),

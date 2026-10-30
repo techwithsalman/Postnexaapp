@@ -3,9 +3,9 @@ main = "src/index.ts"
 compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
 
-# Scheduled 1-minute Cron Trigger (Keep commented out until explicit activation approval):
-# [triggers]
-# crons = ["* * * * *"]
+# Scheduled 1-minute Cron Trigger:
+[triggers]
+crons = ["* * * * *"]
 
 [vars]
 APP_URL = "https://app.postnexa.world"

@@ -43,6 +43,28 @@ export async function processDueScheduledPosts() {
           },
         },
         {
+          status: { in: ['PARTIALLY_FAILED', 'FAILED'] },
+          platformPosts: {
+            some: {
+              status: { in: ['PROCESSING', 'RETRYING'] },
+            },
+          },
+          updatedAt: {
+            lte: new Date(now.getTime() - 15 * 1000),
+          },
+        },
+        {
+          status: 'PROCESSING',
+          platformPosts: {
+            some: {
+              status: 'PROCESSING',
+            },
+          },
+          updatedAt: {
+            lte: new Date(now.getTime() - 15 * 1000),
+          },
+        },
+        {
           status: 'PROCESSING',
           updatedAt: {
             lte: fiveMinutesAgo,
@@ -57,7 +79,7 @@ export async function processDueScheduledPosts() {
       timezone: true,
       updatedAt: true,
     },
-    take: 10,
+    take: 1,
   });
 
   let overdueCount = 0;
@@ -80,7 +102,14 @@ export async function processDueScheduledPosts() {
   const results = [];
   let claimedCount = 0;
 
+  const workerStartTime = Date.now();
+  const MAX_WORKER_TIME_MS = 14000;
+
   for (const candidate of dueCandidates) {
+    if (Date.now() - workerStartTime > MAX_WORKER_TIME_MS) {
+      console.log(`[Queue Worker] Safe execution time threshold reached (${Date.now() - workerStartTime}ms). Deferring to next cron cycle.`);
+      break;
+    }
     console.log(`\n[SCHEDULER CANDIDATE] ID: ${candidate.id}`);
     console.log(`CURRENT STATUS: ${candidate.status}`);
     console.log(`SCHEDULED AT: ${candidate.scheduledFor ? candidate.scheduledFor.toISOString() : 'null'}`);
@@ -99,10 +128,23 @@ export async function processDueScheduledPosts() {
         where: { id: candidate.id, status: 'RETRYING' },
         data: { status: 'PROCESSING', updatedAt: now },
       });
-    } else if (candidate.status === 'PROCESSING') {
-      // Re-claim stuck post atomically
+    } else if (candidate.status === 'PARTIALLY_FAILED' || candidate.status === 'FAILED') {
       claimResult = await prisma.contentPost.updateMany({
-        where: { id: candidate.id, status: 'PROCESSING', updatedAt: { lte: fiveMinutesAgo } },
+        where: {
+          id: candidate.id,
+          status: candidate.status,
+          updatedAt: { lte: new Date(now.getTime() - 15 * 1000) },
+        },
+        data: { status: 'PROCESSING', updatedAt: now },
+      });
+    } else if (candidate.status === 'PROCESSING') {
+      // Re-claim post atomically (either stuck > 5m or chunk continuation > 15s)
+      claimResult = await prisma.contentPost.updateMany({
+        where: {
+          id: candidate.id,
+          status: 'PROCESSING',
+          updatedAt: { lte: new Date(now.getTime() - 15 * 1000) },
+        },
         data: { updatedAt: now },
       });
     }
@@ -130,10 +172,18 @@ export async function processDueScheduledPosts() {
       console.log(`PUBLISH RESULT: failure (unhandled exception)`);
       console.log(`ERROR:`, err?.message || err);
       
-      // Fallback transition to FAILED if the engine threw an unhandled exception
+      // Fallback transition: check if post had partial successes
+      const checkPost = await prisma.contentPost.findUnique({
+        where: { id: candidate.id },
+        include: { platformPosts: { select: { status: true } } },
+      }).catch(() => null);
+
+      const hasPublished = checkPost?.platformPosts.some((p: any) => p.status === 'PUBLISHED');
+      const fallbackStatus = hasPublished ? 'PARTIALLY_FAILED' : 'FAILED';
+
       await prisma.contentPost.updateMany({
         where: { id: candidate.id, status: 'PROCESSING' },
-        data: { status: 'FAILED' },
+        data: { status: fallbackStatus, updatedAt: new Date() },
       }).catch(() => {});
     }
   }

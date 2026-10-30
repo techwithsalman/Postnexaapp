@@ -86,6 +86,7 @@ interface QueueStatusData {
     mode: string;
     cronTriggerStatus: string;
     cronTriggerLabel: string;
+    lastHeartbeatAt?: string | null;
     overduePolicyWindowMinutes: number;
     overduePolicyActive: boolean;
     timezone: string;
@@ -423,11 +424,25 @@ export default function ScheduledPostsPage() {
           <div className="min-w-0">
             <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Automated Publisher</p>
             <p className="text-sm font-bold text-slate-900 truncate">
-              {queueStatus?.scheduler?.cronTriggerLabel || 'Standby (Manual Mode)'}
+              {queueStatus?.scheduler?.cronTriggerLabel || 'Checking Scheduler...'}
             </p>
             <div className="flex items-center gap-1.5 mt-0.5">
-              <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-              <span className="text-xs text-amber-700 font-semibold">Cron Trigger: OFF</span>
+              {queueStatus?.scheduler?.cronTriggerStatus === 'ACTIVE' ? (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 animate-pulse" />
+                  <span className="text-xs text-emerald-700 font-semibold">Cron Trigger: Active</span>
+                </>
+              ) : queueStatus?.scheduler?.cronTriggerStatus === 'DISABLED' ? (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                  <span className="text-xs text-amber-700 font-semibold">Cron Trigger: OFF</span>
+                </>
+              ) : (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0" />
+                  <span className="text-xs text-slate-600 font-semibold">Cron Trigger: UNKNOWN</span>
+                </>
+              )}
             </div>
           </div>
         </div>

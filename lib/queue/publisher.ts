@@ -469,6 +469,19 @@ export class PublishingEngine {
         continue;
       }
 
+      // If already FAILED (e.g. TikTok privacy validation), preserve failure and never re-attempt automatically
+      if (currentPlatformPost.status === 'FAILED') {
+        console.log(`[PublishingEngine] PlatformPost ${currentPlatformPost.id} (${currentPlatformPost.platform}) is in FAILED state. Preserving failure record.`);
+        failCount++;
+        platformResults.push({
+          platformPostId: currentPlatformPost.id,
+          platform: currentPlatformPost.platform,
+          status: 'FAILED',
+          errorMessage: currentPlatformPost.errorMessage || undefined,
+        });
+        continue;
+      }
+
       // 3. Concurrency Protection & Atomic Claim Guard
       const now = new Date();
       const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000); // 10-minute safe stale-lock threshold
@@ -491,14 +504,22 @@ export class PublishingEngine {
           hasLock = checkClaim.count > 0;
         } else {
           // externalPostId is null and status is PROCESSING.
-          // An active worker may still be performing the initial network handshake or transfer.
-          // Only reclaim if the post has been completely abandoned for > 10 minutes.
+          // Check if this post has an active resumable session in metadata (e.g. YouTube chunked upload)
+          const hasResumableSession = Boolean(
+            currentPlatformPost.metadata &&
+            (currentPlatformPost.metadata.includes('youtubeUploadUrl') || currentPlatformPost.metadata.includes('uploadUrl'))
+          );
+          // Resumable chunked sessions can be resumed after 15 seconds; unknown long-running operations wait for stale lock threshold (10 minutes)
+          const staleThreshold = hasResumableSession
+            ? new Date(Date.now() - 15 * 1000)
+            : tenMinutesAgo;
+
           const claimResult = await prisma.platformPost.updateMany({
             where: {
               id: currentPlatformPost.id,
               status: 'PROCESSING',
               externalPostId: null,
-              updatedAt: { lte: tenMinutesAgo },
+              updatedAt: { lte: staleThreshold },
             },
             data: {
               status: 'PROCESSING',
@@ -509,12 +530,12 @@ export class PublishingEngine {
           hasLock = claimResult.count > 0;
         }
       } else {
-        // First-time or retry publishing (DRAFT, SCHEDULED, QUEUED, RETRYING, FAILED)
+        // First-time or retry publishing (DRAFT, SCHEDULED, QUEUED, RETRYING)
         // Atomically claim this PlatformPost:
         const claimResult = await prisma.platformPost.updateMany({
           where: {
             id: currentPlatformPost.id,
-            status: { in: ['DRAFT', 'SCHEDULED', 'QUEUED', 'RETRYING', 'FAILED'] },
+            status: { in: ['DRAFT', 'SCHEDULED', 'QUEUED', 'RETRYING'] },
           },
           data: {
             status: 'PROCESSING',

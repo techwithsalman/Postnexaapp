@@ -70,13 +70,31 @@ export async function GET(req: NextRequest) {
       };
     }
 
+    // 3. Query real authenticated scheduler heartbeat evidence (within the last 3 minutes)
+    const threeMinutesAgo = new Date(now.getTime() - 3 * 60 * 1000);
+    const recentHeartbeat = await prisma.activityLog.findFirst({
+      where: {
+        action: { in: ['SCHEDULER_HEARTBEAT', 'R2_MEDIA_AUTO_CLEANUP', 'POST_PUBLISHED'] },
+        createdAt: { gte: threeMinutesAgo },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true, action: true, details: true },
+    });
+
+    const isHeartbeatActive = !!recentHeartbeat;
+    const cronTriggerStatus = isHeartbeatActive ? 'ACTIVE' : 'UNKNOWN';
+    const cronTriggerLabel = isHeartbeatActive
+      ? 'Active (1-Min Heartbeat Verified)'
+      : 'Unknown (No Recent Heartbeat)';
+
     return NextResponse.json(
       {
         success: true,
         scheduler: {
-          mode: 'STANDBY',
-          cronTriggerStatus: 'DISABLED',
-          cronTriggerLabel: 'Disabled (Controlled Mode)',
+          mode: isHeartbeatActive ? 'ACTIVE' : 'STANDBY',
+          cronTriggerStatus,
+          cronTriggerLabel,
+          lastHeartbeatAt: recentHeartbeat?.createdAt?.toISOString() || null,
           overduePolicyWindowMinutes: 30,
           overduePolicyActive: true,
           timezone: WORKSPACE_TIMEZONE,

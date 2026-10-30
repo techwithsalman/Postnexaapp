@@ -428,32 +428,65 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
             if (payload.onPostInitialized && videoData?.id) {
               await payload.onPostInitialized(videoData.id);
             }
+            // Check if YouTube transcoding/processing is already complete
+            let finalStatus: 'PUBLISHED' | 'PROCESSING' = 'PROCESSING';
+            if (videoData?.id && payload.accessToken) {
+              const postStatus = await this.getPostStatus(videoData.id, payload.accessToken);
+              if (postStatus.status === 'PUBLISHED') {
+                finalStatus = 'PUBLISHED';
+              }
+            }
             return {
               success: true,
-              status: 'PROCESSING',
+              status: finalStatus,
               externalPostId: videoData.id,
               externalPostUrl: `https://www.youtube.com/watch?v=${videoData.id}`,
               publishedAt: new Date(),
               updatedMetadata: {
-            youtubeUploadUrl: null,
-            youtubeNextByte: null,
-            youtubeUploadTotalSize: null,
-          },
+                youtubeUploadUrl: null,
+                youtubeNextByte: null,
+                youtubeUploadTotalSize: null,
+              },
             };
           } else {
-            console.warn(`[YOUTUBE] Existing resumable session invalid or expired (HTTP ${statusRes.status}). Initializing fresh session.`);
-            uploadUrl = null;
-            nextByte = 0;
+            console.error(`[YOUTUBE] Existing resumable session returned unexpected status (HTTP ${statusRes.status}). Aborting to prevent duplicate video creation.`);
+            return {
+              success: false,
+              errorCode: 'YOUTUBE_SESSION_ERROR',
+              errorMessage: `Resumable session check returned unexpected status HTTP ${statusRes.status}. Aborting to prevent duplicate video creation.`,
+              updatedMetadata: {
+                youtubeUploadUrl: uploadUrl,
+                youtubeNextByte: nextByte,
+                youtubeUploadTotalSize: totalSize,
+              },
+            };
           }
         } catch (statusErr: any) {
-          console.warn('[YOUTUBE] Failed to query status of existing session:', statusErr?.message || statusErr);
-          uploadUrl = null;
-          nextByte = 0;
+          console.error('[YOUTUBE] Failed to query status of existing session:', statusErr?.message || statusErr);
+          return {
+            success: false,
+            errorCode: 'YOUTUBE_SESSION_NETWORK_ERROR',
+            errorMessage: `Failed to query resumable session: ${statusErr?.message || 'Network error'}. Aborting to prevent duplicate video creation.`,
+            updatedMetadata: {
+              youtubeUploadUrl: uploadUrl,
+              youtubeNextByte: nextByte,
+              youtubeUploadTotalSize: totalSize,
+            },
+          };
         }
       }
 
       // Step 2: Initialize fresh Resumable Upload Session if needed
+      // Strictly guard against duplicate session initialization if session already existed in payload
       if (!uploadUrl) {
+        if (payload.metadata?.youtubeUploadUrl) {
+          console.error('[YOUTUBE] Session URL was specified in metadata but could not be safely resumed. Aborting to prevent duplicate video creation.');
+          return {
+            success: false,
+            errorCode: 'YOUTUBE_DUPLICATE_GUARD',
+            errorMessage: 'Existing upload session was present in metadata but could not be safely resumed. Aborting to prevent duplicate video creation.',
+          };
+        }
         const videoTitle = payload.metadata?.youtubeTitle || payload.caption?.slice(0, 100) || 'Untitled Video';
         const description = payload.caption || '';
         const tags = payload.hashtags ? payload.hashtags.split(/\s+/).map((t) => t.replace('#', '')).filter(Boolean) : [];
@@ -623,9 +656,18 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
           }
         }
 
+        // Check if YouTube transcoding/processing is already complete
+        let finalStatus: 'PUBLISHED' | 'PROCESSING' = 'PROCESSING';
+        if (videoData?.id && payload.accessToken) {
+          const postStatus = await this.getPostStatus(videoData.id, payload.accessToken);
+          if (postStatus.status === 'PUBLISHED') {
+            finalStatus = 'PUBLISHED';
+          }
+        }
+
         return {
           success: true,
-          status: 'PROCESSING',
+          status: finalStatus,
           externalPostId: videoData.id,
           externalPostUrl: `https://www.youtube.com/watch?v=${videoData.id}`,
           publishedAt: new Date(),
