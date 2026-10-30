@@ -164,9 +164,11 @@ export async function safeCleanupMediaAsset(
  */
 export async function processScheduledMediaCleanup(options?: {
   failedRetentionHours?: number;
+  batchSize?: number;
 }) {
+  const batchLimit = Math.min(options?.batchSize ?? 3, 5); // Bounded to prevent Cloudflare 50-subrequest ceiling
   const assets = await prisma.mediaAsset.findMany({
-    take: 50,
+    take: batchLimit,
     orderBy: { createdAt: 'asc' },
   });
 

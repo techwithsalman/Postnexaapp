@@ -27,7 +27,7 @@ function dedupePlatformSettingsByAccount(platformSettings: any[]) {
 
 export async function GET(req: NextRequest) {
   try {
-    const session = await getSession();
+    const session = await getSession(req);
     if (!session) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
@@ -80,7 +80,7 @@ export async function GET(req: NextRequest) {
                 username: true,
                 profileImageUrl: true,
                 isMock: true,
-                token: true,
+                token: (status === 'PUBLISHED' || status === 'HISTORY') ? true : false,
               },
             },
           },
@@ -104,11 +104,19 @@ export async function GET(req: NextRequest) {
         if (p.mediaAsset) {
           let resolvedUrl = p.mediaAsset.url;
           if (resolvedUrl) {
-            resolvedUrl = await resolveMediaAccessUrl(resolvedUrl, session.workspaceId);
+            try {
+              resolvedUrl = await resolveMediaAccessUrl(resolvedUrl, session.workspaceId);
+            } catch (mediaErr) {
+              console.warn(`[Posts API] Could not resolve media URL for post ${p.id}:`, mediaErr);
+            }
           }
           let resolvedThumbnailUrl = p.mediaAsset.thumbnailUrl;
           if (resolvedThumbnailUrl) {
-            resolvedThumbnailUrl = await resolveMediaAccessUrl(resolvedThumbnailUrl, session.workspaceId);
+            try {
+              resolvedThumbnailUrl = await resolveMediaAccessUrl(resolvedThumbnailUrl, session.workspaceId);
+            } catch (mediaErr) {
+              console.warn(`[Posts API] Could not resolve thumbnail URL for post ${p.id}:`, mediaErr);
+            }
           }
           let mimeType = p.mediaAsset.mimeType;
           if (!mimeType) {

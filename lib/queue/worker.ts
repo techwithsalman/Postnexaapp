@@ -194,7 +194,7 @@ export async function processDueScheduledPosts() {
 
   let cleanupSummary = null;
   try {
-    cleanupSummary = await processScheduledMediaCleanup();
+    cleanupSummary = await processScheduledMediaCleanup({ batchSize: 2 });
     if (cleanupSummary.deletedCount > 0) {
       console.log(`[Queue Worker] Maintenance R2 cleanup deleted ${cleanupSummary.deletedCount} asset(s).`);
     }

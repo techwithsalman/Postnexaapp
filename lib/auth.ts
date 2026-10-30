@@ -66,9 +66,23 @@ export function verifySessionToken(token: string): SessionPayload | null {
   }
 }
 
-export async function getSession(): Promise<SessionPayload | null> {
-  const cookieStore = cookies();
-  const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
+export async function getSession(req?: any): Promise<SessionPayload | null> {
+  let token: string | undefined;
+  if (req && req.cookies) {
+    if (typeof req.cookies.get === 'function') {
+      token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+    } else if (typeof req.cookies === 'object') {
+      token = req.cookies[AUTH_COOKIE_NAME];
+    }
+  }
+  if (!token) {
+    try {
+      const cookieStore = cookies();
+      token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
+    } catch {
+      // Not in request scope or cookies() threw
+    }
+  }
   if (!token) return null;
   return verifySessionToken(token);
 }

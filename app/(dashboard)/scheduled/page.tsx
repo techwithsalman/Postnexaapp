@@ -153,16 +153,18 @@ export default function ScheduledPostsPage() {
   const fetchPosts = async () => {
     try {
       setLoading(true);
+      setError('');
       // Fetch up to 200 posts to allow rich frontend filtering
       const res = await fetch('/api/posts?status=SCHEDULED&limit=200');
       if (res.ok) {
         const data = await res.json();
         setPosts(data.posts || []);
       } else {
-        throw new Error('Failed to fetch posts');
+        const errorData = await res.json().catch(() => null);
+        throw new Error(errorData?.error || `Failed to fetch posts (HTTP ${res.status})`);
       }
     } catch (err: any) {
-      setError(err.message);
+      setError(err.message || 'Failed to fetch posts');
     } finally {
       setLoading(false);
     }
@@ -184,6 +186,8 @@ export default function ScheduledPostsPage() {
         (p.status.toUpperCase() === 'SCHEDULED' || p.status.toUpperCase() === 'QUEUED')
     ).length;
   }, [posts]);
+
+  const effectiveOverdueCount = queueStatus?.queue ? queueStatus.queue.overdueCount : overdueCount;
 
   // Filtered and Sorted Posts
   const filteredPosts = useMemo(() => {
@@ -475,7 +479,7 @@ export default function ScheduledPostsPage() {
             <div className="flex items-center gap-1.5 mt-0.5">
               <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
               <span className="text-xs text-blue-700 font-semibold">
-                {overdueCount > 0 ? `${overdueCount} Overdue (Held)` : '0 Overdue'}
+                {effectiveOverdueCount > 0 ? `${effectiveOverdueCount} Overdue (Held)` : '0 Overdue'}
               </span>
             </div>
           </div>
@@ -513,7 +517,7 @@ export default function ScheduledPostsPage() {
       </div>
 
       {/* OVERDUE POSTS ALERT BANNER */}
-      {overdueCount > 0 && (
+      {effectiveOverdueCount > 0 && (
         <div className="mb-6 p-4 md:p-5 rounded-2xl bg-amber-50/90 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
           <div className="flex items-start gap-3.5">
             <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-700 shrink-0 mt-0.5">
