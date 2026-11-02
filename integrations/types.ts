@@ -49,6 +49,7 @@ export interface PublishPayload {
   onProgress?: (nextByte: number, totalSize: number) => Promise<void>;
   maxChunksPerRun?: number;
   maxDurationMs?: number;
+  flowSource?: string;
 }
 
 export interface PublishResult {

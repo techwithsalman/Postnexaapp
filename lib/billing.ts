@@ -110,10 +110,31 @@ export function getCurrentUsagePeriodRange(now = new Date()) {
   return { periodStart, periodEnd };
 }
 
-export async function ensureDefaultPlans(client: typeof prisma = prisma) {
-  const plans = [];
+let _defaultPlansVerifiedInProcess = false;
 
-  for (const definition of DEFAULT_PLAN_DEFINITIONS) {
+export function resetDefaultPlansVerificationForTesting() {
+  _defaultPlansVerifiedInProcess = false;
+}
+
+export async function ensureDefaultPlans(client: typeof prisma = prisma) {
+  if (_defaultPlansVerifiedInProcess) {
+    return [];
+  }
+
+  const existing = await client.plan.findMany({
+    where: { code: { in: DEFAULT_PLAN_DEFINITIONS.map((d) => d.code) } },
+  });
+
+  if (existing.length === DEFAULT_PLAN_DEFINITIONS.length) {
+    _defaultPlansVerifiedInProcess = true;
+    return existing;
+  }
+
+  const existingCodes = new Set(existing.map((p) => p.code));
+  const missing = DEFAULT_PLAN_DEFINITIONS.filter((d) => !existingCodes.has(d.code));
+
+  const upserted = [];
+  for (const definition of missing) {
     const plan = await client.plan.upsert({
       where: { code: definition.code },
       update: {
@@ -130,10 +151,11 @@ export async function ensureDefaultPlans(client: typeof prisma = prisma) {
       },
       create: definition,
     });
-    plans.push(plan);
+    upserted.push(plan);
   }
 
-  return plans;
+  _defaultPlansVerifiedInProcess = true;
+  return [...existing, ...upserted];
 }
 
 function addCreditToLimit(limit: number | null | undefined, credit: number) {
@@ -464,40 +486,117 @@ export async function assertCanUploadFile(workspaceId: string, fileSizeBytes: nu
   }
 }
 
-export async function recordPostUsage(workspaceId: string, kind: 'published' | 'scheduled') {
-  const usagePeriod = await getOrCreateUsagePeriod(workspaceId);
+export async function recordPostUsage(workspaceId: string, kind: 'published' | 'scheduled', now = new Date()) {
+  const { periodStart, periodEnd } = getCurrentUsagePeriodRange(now);
+  const incField = kind === 'published' ? 'publishedPosts' : 'scheduledPosts';
 
-  return prisma.usagePeriod.update({
-    where: { id: usagePeriod.id },
-    data:
-      kind === 'published'
-        ? { publishedPosts: { increment: 1 } }
-        : { scheduledPosts: { increment: 1 } },
-  });
+  try {
+    return await prisma.usagePeriod.upsert({
+      where: {
+        workspaceId_periodStart_periodEnd: {
+          workspaceId,
+          periodStart,
+          periodEnd,
+        },
+      },
+      update: {
+        [incField]: { increment: 1 },
+      },
+      create: {
+        workspaceId,
+        periodStart,
+        periodEnd,
+        publishedPosts: kind === 'published' ? 1 : 0,
+        scheduledPosts: kind === 'scheduled' ? 1 : 0,
+      },
+    });
+  } catch (err: any) {
+    const existing = await prisma.usagePeriod.findFirst({
+      where: { workspaceId, periodStart, periodEnd },
+    });
+    if (existing) {
+      return prisma.usagePeriod.update({
+        where: { id: existing.id },
+        data: { [incField]: { increment: 1 } },
+      });
+    }
+    throw err;
+  }
 }
 
-export async function recordBatchPostUsage(workspaceId: string, kind: 'published' | 'scheduled', count: number) {
+export async function recordBatchPostUsage(workspaceId: string, kind: 'published' | 'scheduled', count: number, now = new Date()) {
   if (count <= 0) return null;
-  const usagePeriod = await getOrCreateUsagePeriod(workspaceId);
+  const { periodStart, periodEnd } = getCurrentUsagePeriodRange(now);
+  const incField = kind === 'published' ? 'publishedPosts' : 'scheduledPosts';
 
-  return prisma.usagePeriod.update({
-    where: { id: usagePeriod.id },
-    data:
-      kind === 'published'
-        ? { publishedPosts: { increment: count } }
-        : { scheduledPosts: { increment: count } },
-  });
+  try {
+    return await prisma.usagePeriod.upsert({
+      where: {
+        workspaceId_periodStart_periodEnd: {
+          workspaceId,
+          periodStart,
+          periodEnd,
+        },
+      },
+      update: {
+        [incField]: { increment: count },
+      },
+      create: {
+        workspaceId,
+        periodStart,
+        periodEnd,
+        publishedPosts: kind === 'published' ? count : 0,
+        scheduledPosts: kind === 'scheduled' ? count : 0,
+      },
+    });
+  } catch (err: any) {
+    const existing = await prisma.usagePeriod.findFirst({
+      where: { workspaceId, periodStart, periodEnd },
+    });
+    if (existing) {
+      return prisma.usagePeriod.update({
+        where: { id: existing.id },
+        data: { [incField]: { increment: count } },
+      });
+    }
+    throw err;
+  }
 }
 
-export async function recordUploadedBytes(workspaceId: string, bytes: number) {
-  const usagePeriod = await getOrCreateUsagePeriod(workspaceId);
+export async function recordUploadedBytes(workspaceId: string, bytes: number, now = new Date()) {
+  const { periodStart, periodEnd } = getCurrentUsagePeriodRange(now);
 
-  return prisma.usagePeriod.update({
-    where: { id: usagePeriod.id },
-    data: {
-      uploadedBytes: { increment: BigInt(bytes) },
-    },
-  });
+  try {
+    return await prisma.usagePeriod.upsert({
+      where: {
+        workspaceId_periodStart_periodEnd: {
+          workspaceId,
+          periodStart,
+          periodEnd,
+        },
+      },
+      update: {
+        uploadedBytes: { increment: BigInt(bytes) },
+      },
+      create: {
+        workspaceId,
+        periodStart,
+        periodEnd,
+        uploadedBytes: BigInt(bytes),
+      },
+    });
+  } catch (err: any) {
+    const existing = await prisma.usagePeriod.findFirst({
+      where: { workspaceId, periodStart, periodEnd },
+    });
+    if (existing) {
+      return prisma.usagePeriod.update({
+        where: { id: existing.id },
+        data: { uploadedBytes: { increment: BigInt(bytes) } },
+      });
+    }
+    throw err;
+  }
 }
 
 export async function resetCurrentUsage(workspaceId: string) {

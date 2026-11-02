@@ -350,8 +350,9 @@ export class InstagramAdapter implements ISocialPlatformAdapter {
       // 3. Adaptive Video Transcoding Polling
       if (isVideo) {
         let isReady = false;
-        // Bounded adaptive polling: 3s, 4s, 5s, 6s, 6s (total ~24s budget)
-        const pollDelays = [3000, 4000, 5000, 6000, 6000];
+        const isPostNow = payload.flowSource === 'POST_NOW' || payload.metadata?.flowSource === 'POST_NOW';
+        // Bounded adaptive polling: 2 fast checks (2s, 3s) for interactive POST_NOW; 3 checks (3s, 4s, 5s) for background/scheduled
+        const pollDelays = isPostNow ? [2000, 3000] : [3000, 4000, 5000];
 
         for (let attempt = 0; attempt < pollDelays.length; attempt++) {
           const status = await getFromMeta(`/${containerId}`, {

@@ -1000,6 +1000,7 @@ export class PublishingEngine {
             isMock: pPost.socialAccount.isMock,
             existingExternalPostId: currentPlatformPost.externalPostId || undefined,
             allowRealPublishing: true,
+            flowSource,
             onPostInitialized: async (publishId: string) => {
               await prisma.platformPost.update({
                 where: { id: currentPlatformPost.id },

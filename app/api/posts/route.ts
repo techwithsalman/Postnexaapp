@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
 import { decryptToken } from '@/lib/crypto';
-import { PublishingEngine } from '@/lib/queue/publisher';
+import { PublishingEngine, type PublishExecutionResult } from '@/lib/queue/publisher';
 import { WORKSPACE_TIMEZONE, zonedDateTimeToUtcDate, parseScheduleDateInput } from '@/lib/timezone';
 import { EntitlementError, assertCanCreateBillablePost, recordPostUsage, getWorkspaceUsage } from '@/lib/billing';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
@@ -269,20 +269,8 @@ export async function POST(req: NextRequest) {
       initialStatus = 'SCHEDULED';
     }
 
-    if (initialStatus === 'SCHEDULED' || publishNow) {
-      const { postsThisMonth } = await getWorkspaceUsage(session.workspaceId);
-      try {
-        await checkPlanLimit(session.workspaceId, 'postsPerMonth', postsThisMonth);
-      } catch (error: any) {
-        if (error instanceof PlanLimitError) return createPlanLimitResponse(error);
-      }
-    }
-    if (initialStatus === 'SCHEDULED') {
-      await assertCanCreateBillablePost(session.workspaceId, 'schedule');
-    }
-
-    if (publishNow) {
-      await assertCanCreateBillablePost(session.workspaceId, 'publish');
+    if (publishNow || initialStatus === 'SCHEDULED') {
+      await assertCanCreateBillablePost(session.workspaceId, publishNow ? 'publish' : 'schedule');
     }
 
     // Create ContentPost and nested PlatformPost records
@@ -340,10 +328,34 @@ export async function POST(req: NextRequest) {
 
     // If publishNow was requested, trigger PublishingEngine
     if (publishNow) {
-      const publishResult = await PublishingEngine.publishContentPost(post.id, post);
-      if (publishResult.overallStatus !== 'FAILED' && publishResult.overallStatus !== 'SIMULATED') {
-        await recordPostUsage(session.workspaceId, 'published');
+      let publishResult: PublishExecutionResult;
+      try {
+        publishResult = await PublishingEngine.publishContentPost(post.id, post);
+      } catch (pubError: any) {
+        console.error('[POST_NOW] Publishing execution encountered an unhandled error:', pubError);
+        // The post and platform posts were already committed to the database in PROCESSING/QUEUED state.
+        // Defensive resilience: return PROCESSING status so the client knows the post is safely created
+        // and queued for background completion, rather than falsely reporting post creation failure.
+        publishResult = {
+          contentPostId: post.id,
+          overallStatus: 'PROCESSING',
+          platformResults: post.platformPosts.map((pp: any) => ({
+            platformPostId: pp.id,
+            platform: pp.platform,
+            status: 'PROCESSING',
+            statusMessage: pubError?.message || 'Queued for background publishing',
+          })),
+        };
       }
+
+      if (publishResult.overallStatus !== 'FAILED' && publishResult.overallStatus !== 'SIMULATED') {
+        try {
+          await recordPostUsage(session.workspaceId, 'published');
+        } catch (usageError: any) {
+          console.error('[POST_NOW] Failed to record post usage:', usageError);
+        }
+      }
+
       return NextResponse.json({
         success: true,
         post,
