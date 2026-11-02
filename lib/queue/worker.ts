@@ -38,7 +38,7 @@ export async function processDueScheduledPosts() {
         },
         {
           status: 'RETRYING',
-          updatedAt: {
+          scheduledFor: {
             lte: now,
           },
         },
@@ -47,6 +47,13 @@ export async function processDueScheduledPosts() {
           platformPosts: {
             some: {
               status: { in: ['PROCESSING', 'RETRYING'] },
+              // Chunked resumable uploads (e.g. YouTube chunk continuation) store uploadUrl in metadata.
+              // Async container platforms (Instagram, TikTok) are reconciled via reconcileProcessingPosts()
+              // and must NOT trigger whole-post candidate re-execution.
+              OR: [
+                { metadata: { contains: 'uploadUrl' } },
+                { metadata: { contains: 'youtubeUploadUrl' } },
+              ],
             },
           },
           updatedAt: {

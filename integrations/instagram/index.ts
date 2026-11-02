@@ -246,7 +246,7 @@ export class InstagramAdapter implements ISocialPlatformAdapter {
 
       console.log(`[IG PUBLISH] STAGE A: Public media URL generated: ${mediaUrl}`);
 
-      if (!mediaUrl) {
+      if (!mediaUrl && !payload.existingExternalPostId) {
         console.error(`[IG PUBLISH] STAGE A FAILED: mediaUrl is missing`);
         return {
           success: false,
@@ -255,42 +255,106 @@ export class InstagramAdapter implements ISocialPlatformAdapter {
         };
       }
 
-      const params: Record<string, string> = {
-        access_token: payload.accessToken,
-      };
+      let containerId = payload.existingExternalPostId;
+      let isExistingContainer = false;
 
-      const captionText = `${payload.caption || ''} ${payload.hashtags || ''}`.trim();
-      if (captionText) {
-        params.caption = captionText;
+      // 1. Container Idempotency: Check if an existing container can be reused without creating duplicates
+      if (
+        containerId &&
+        !containerId.startsWith('ig_post_') &&
+        !containerId.startsWith('sim_') &&
+        /^\d+$/.test(containerId)
+      ) {
+        console.log(`[INSTAGRAM] Checking existing container ID: ${containerId}`);
+        const existingStatus = await getFromMeta(`/${containerId}`, {
+          fields: 'status_code,status',
+          access_token: payload.accessToken,
+        });
+
+        if (existingStatus.ok && existingStatus.data?.status_code) {
+          const sc = existingStatus.data.status_code;
+          console.log(`[INSTAGRAM] Existing container ${containerId} status: ${sc}`);
+          if (sc === 'FINISHED' || sc === 'PUBLISHED' || sc === 'IN_PROGRESS') {
+            isExistingContainer = true;
+          } else if (sc === 'ERROR' || sc === 'EXPIRED') {
+            console.warn(`[INSTAGRAM] Existing container ${containerId} was ${sc}. Creating fresh container.`);
+            containerId = undefined;
+          }
+        } else if (
+          existingStatus.errorCode === 'META_4' ||
+          existingStatus.errorMessage?.toLowerCase().includes('request limit')
+        ) {
+          logMetaError('Existing container check (rate limited)', existingStatus.data);
+          return {
+            success: false,
+            errorCode: existingStatus.errorCode,
+            errorMessage: existingStatus.errorMessage,
+          };
+        }
       }
 
-      if (isVideo) {
-        // According to Meta Docs for Instagram API with Instagram Login:
-        // Video publishing requires media_type=REELS
-        params.media_type = 'REELS';
-        params.video_url = mediaUrl;
+      // 2. Create new container only if no valid existing container is ready
+      if (!isExistingContainer) {
+        const params: Record<string, string> = {
+          access_token: payload.accessToken,
+        };
+
+        const captionText = `${payload.caption || ''} ${payload.hashtags || ''}`.trim();
+        if (captionText) {
+          params.caption = captionText;
+        }
+
+        if (isVideo) {
+          // According to Meta Docs for Instagram API with Instagram Login:
+          // Video publishing requires media_type=REELS
+          params.media_type = 'REELS';
+          params.video_url = mediaUrl!;
+        } else {
+          params.image_url = mediaUrl!;
+        }
+
+        const container = await postToMeta(`/${payload.platformAccountId}/media`, params);
+
+        if (!container.ok || !container.data.id) {
+          logMetaError('STAGE B: Container creation', container.data);
+          return {
+            success: false,
+            errorCode: container.ok ? 'IG_CONTAINER_FAILED' : container.errorCode,
+            errorMessage: container.ok ? 'Failed to create Instagram media container' : container.errorMessage,
+          };
+        }
+
+        containerId = container.data.id;
+        console.log(`[INSTAGRAM] Fresh Container ID created: ${containerId}`);
+
+        if (payload.onPostInitialized) {
+          try {
+            await payload.onPostInitialized(containerId!);
+
+          } catch (initErr) {
+            console.warn('[INSTAGRAM] Non-critical error in onPostInitialized callback:', initErr);
+          }
+        }
       } else {
-        params.image_url = mediaUrl;
+        console.log(`[INSTAGRAM] Successfully reused existing container ID: ${containerId}`);
       }
 
-      const container = await postToMeta(`/${payload.platformAccountId}/media`, params);
-
-      if (!container.ok || !container.data.id) {
-        logMetaError('STAGE B: Container creation', container.data);
+      if (!containerId) {
         return {
           success: false,
-          errorCode: container.ok ? 'IG_CONTAINER_FAILED' : container.errorCode,
-          errorMessage: container.ok ? 'Failed to create Instagram media container' : container.errorMessage,
+          errorCode: 'IG_CONTAINER_MISSING',
+          errorMessage: 'Instagram media container ID could not be established.',
         };
       }
 
-      console.log(`[INSTAGRAM] Container ID: ${container.data.id}`);
-        console.log(`[INSTAGRAM] Initial poll budget: 12 seconds`);
-
+      // 3. Adaptive Video Transcoding Polling
       if (isVideo) {
         let isReady = false;
-        for (let attempt = 0; attempt < 4; attempt++) {
-          const status = await getFromMeta(`/${container.data.id}`, {
+        // Bounded adaptive polling: 3s, 4s, 5s, 6s, 6s (total ~24s budget)
+        const pollDelays = [3000, 4000, 5000, 6000, 6000];
+
+        for (let attempt = 0; attempt < pollDelays.length; attempt++) {
+          const status = await getFromMeta(`/${containerId}`, {
             fields: 'status_code,status',
             access_token: payload.accessToken,
           });
@@ -305,7 +369,7 @@ export class InstagramAdapter implements ISocialPlatformAdapter {
           }
 
           if (status.data.status_code === 'FINISHED' || status.data.status_code === 'PUBLISHED') {
-            console.log(`[INSTAGRAM] Status: ${status.data.status_code}`);
+            console.log(`[INSTAGRAM] Container status: ${status.data.status_code}`);
             isReady = true;
             break;
           }
@@ -319,54 +383,67 @@ export class InstagramAdapter implements ISocialPlatformAdapter {
             };
           }
 
-          await delay(3000);
+          console.log(`[INSTAGRAM] Status: ${status.data.status_code || 'IN_PROGRESS'} (attempt ${attempt + 1}/${pollDelays.length}, waiting ${pollDelays[attempt]}ms)`);
+          await delay(pollDelays[attempt]);
         }
 
         if (!isReady) {
-          console.log(`[INSTAGRAM] Status: IN_PROGRESS`);
-          console.log(`[INSTAGRAM] Returning PROCESSING for reconciliation`);
+          console.log(`[INSTAGRAM] Container ${containerId} still transcoding. Returning PROCESSING for background reconciliation.`);
           return {
             success: true,
             status: 'PROCESSING',
-            externalPostId: container.data.id,
+            externalPostId: containerId,
             externalPostUrl: '',
             statusMessage: 'Instagram is processing your video. Publishing will complete automatically.',
           };
         }
       }
 
+      // 4. Publish Container (Idempotent: handles already-published containers cleanly)
       const publish = await postToMeta(`/${payload.platformAccountId}/media_publish`, {
-          creation_id: container.data.id,
-          access_token: payload.accessToken,
+        creation_id: containerId!,
+        access_token: payload.accessToken,
       });
 
-      if (!publish.ok || !publish.data.id) {
-        logMetaError('STAGE D: media_publish', publish.data);
-        return {
-          success: false,
-          errorCode: publish.ok ? 'IG_PUBLISH_FAILED' : publish.errorCode,
-          errorMessage: publish.ok ? 'Failed to publish Instagram media container' : publish.errorMessage,
-        };
+      let publishedMediaId = publish.data?.id;
+
+      if (!publish.ok || !publishedMediaId) {
+        const pubErrorMsg = (publish.data?.error?.message || '').toLowerCase();
+        const isAlreadyPublished =
+          pubErrorMsg.includes('already been published') ||
+          pubErrorMsg.includes('already published') ||
+          publish.data?.error?.error_subcode === 2207027;
+
+        if (isAlreadyPublished) {
+          console.log(`[INSTAGRAM] Container ${containerId} was already published. Treating as successful.`);
+          publishedMediaId = containerId;
+        } else {
+          logMetaError('STAGE D: media_publish', publish.data);
+          return {
+            success: false,
+            errorCode: publish.ok ? 'IG_PUBLISH_FAILED' : publish.errorCode,
+            errorMessage: publish.ok ? 'Failed to publish Instagram media container' : publish.errorMessage,
+          };
+        }
       }
 
-      console.log(`[IG PUBLISH] STAGE D: media_publish SUCCESS. ID: ${publish.data.id}`);
+      console.log(`[IG PUBLISH] STAGE D: media_publish SUCCESS. ID: ${publishedMediaId}`);
 
       let permalink = '';
       try {
-        // Fetch real permalink
-        const permalinkUrl = `${getApiHostUrl(`/${publish.data.id}`, payload.accessToken)}?fields=permalink&access_token=${encodeURIComponent(payload.accessToken)}`;
+        const permalinkUrl = `${getApiHostUrl(`/${publishedMediaId}`, payload.accessToken)}?fields=permalink&access_token=${encodeURIComponent(payload.accessToken)}`;
         const metaRes = await fetch(permalinkUrl);
         const metaData = await metaRes.json();
         if (metaData.permalink) {
           permalink = metaData.permalink;
         }
       } catch (err) {
-        console.error('[IG PUBLISH] Failed to fetch permalink for media:', publish.data.id, err);
+        console.error('[IG PUBLISH] Failed to fetch permalink for media:', publishedMediaId, err);
       }
 
       return {
         success: true,
-        externalPostId: publish.data.id,
+        externalPostId: publishedMediaId,
         externalPostUrl: permalink || undefined,
         publishedAt: new Date(),
       };

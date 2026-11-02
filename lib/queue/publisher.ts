@@ -31,6 +31,23 @@ export function isRetryablePublishError(errorCode?: string | null, errorMessage?
   const code = (errorCode || '').toUpperCase();
   const msg = (errorMessage || '').toLowerCase();
 
+  // Explicit transient rate limits (checked first to prevent rate-limit HTTP 400s from being misclassified as fatal)
+  if (
+    code.includes('RATE_LIMIT') ||
+    code.includes('META_4') ||
+    code.includes('META_17') ||
+    code.includes('META_32') ||
+    code.includes('META_341') ||
+    code.includes('META_613') ||
+    msg.includes('rate limit') ||
+    msg.includes('request limit') ||
+    msg.includes('request limit reached') ||
+    msg.includes('application request limit') ||
+    msg.includes('calls to this api have exceeded')
+  ) {
+    return true;
+  }
+
   // Fatal non-retryable errors
   if (
     code.includes('TOKEN_EXPIRED') ||
@@ -122,14 +139,36 @@ export class PublishingEngine {
             const rawToken = pPost.socialAccount.token?.accessToken || '';
             const accessToken = decryptToken(rawToken);
 
-            const statusUrl = `https://graph.instagram.com/v23.0/${pPost.externalPostId}?fields=status_code,status&access_token=${accessToken}`;
+            const apiBase = accessToken.startsWith('EAA')
+              ? 'https://graph.facebook.com/v21.0'
+              : 'https://graph.instagram.com/v23.0';
+
+            const statusUrl = `${apiBase}/${pPost.externalPostId}?fields=status_code,status&access_token=${encodeURIComponent(accessToken)}`;
             const statusRes = await fetch(statusUrl);
             const statusData = await statusRes.json().catch(() => ({}));
 
-            console.log(`[RECONCILE] Status: ${statusData.status_code || 'UNKNOWN'}`);
+            const isStatusRateLimit =
+              statusData?.error?.code === 4 ||
+              statusData?.error?.code === 17 ||
+              statusData?.error?.code === 32 ||
+              statusData?.error?.message?.toLowerCase().includes('request limit');
+
+            if (isStatusRateLimit) {
+              console.warn(`[RECONCILE] Meta rate limit detected while polling container ${pPost.externalPostId}. Applying 15-minute cooling backoff.`);
+              await prisma.platformPost.update({
+                where: { id: pPost.id },
+                data: {
+                  updatedAt: new Date(Date.now() + 15 * 60 * 1000),
+                  errorMessage: 'Meta rate limit backoff active (15m)',
+                },
+              });
+              continue;
+            }
+
+            console.log(`[RECONCILE] Container ${pPost.externalPostId} status: ${statusData.status_code || 'UNKNOWN'}`);
 
             if (statusData.status_code === 'FINISHED' || statusData.status_code === 'PUBLISHED') {
-              const publishUrl = `https://graph.instagram.com/v23.0/${pPost.socialAccount.platformAccountId}/media_publish`;
+              const publishUrl = `${apiBase}/${pPost.socialAccount.platformAccountId}/media_publish`;
               const pubRes = await fetch(publishUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -137,11 +176,19 @@ export class PublishingEngine {
               });
               const pubData = await pubRes.json().catch(() => ({}));
 
-              if (pubRes.ok && pubData.id) {
+              const pubErrMsg = (pubData.error?.message || '').toLowerCase();
+              const isAlreadyPublished =
+                pubErrMsg.includes('already been published') ||
+                pubErrMsg.includes('already published') ||
+                pubData.error?.error_subcode === 2207027;
+
+              if ((pubRes.ok && pubData.id) || isAlreadyPublished) {
+                const publishedMediaId = pubData.id || pPost.externalPostId;
                 newChildStatus = 'PUBLISHED';
                 let permalink = '';
                 try {
-                  const metaRes = await fetch(`https://graph.instagram.com/v21.0/${pubData.id}?fields=permalink&access_token=${accessToken}`);
+                  const permalinkUrl = `${apiBase}/${publishedMediaId}?fields=permalink&access_token=${encodeURIComponent(accessToken)}`;
+                  const metaRes = await fetch(permalinkUrl);
                   const metaData = await metaRes.json();
                   if (metaData && metaData.permalink) {
                     permalink = metaData.permalink;
@@ -154,37 +201,53 @@ export class PublishingEngine {
                   where: { id: pPost.id },
                   data: {
                     status: 'PUBLISHED',
-                    externalPostId: pubData.id,
+                    externalPostId: publishedMediaId,
                     externalPostUrl: permalink || undefined,
                     errorMessage: null,
+                    updatedAt: new Date(),
                   },
                 });
-                console.log(`[RECONCILE] Final status: PUBLISHED`);
-              } else if (pubData.error?.message?.includes('has already been published')) {
-                 newChildStatus = 'PUBLISHED';
-                 await prisma.platformPost.update({
-                   where: { id: pPost.id },
-                   data: { status: 'PUBLISHED', errorMessage: null }
-                 });
-                 console.log(`[RECONCILE] Final status: PUBLISHED`);
+                console.log(`[RECONCILE] Final status: PUBLISHED (Media ID: ${publishedMediaId})`);
               } else {
-                newChildStatus = 'FAILED';
-                await prisma.platformPost.update({
-                  where: { id: pPost.id },
-                  data: { status: 'FAILED', errorMessage: pubData.error?.message || 'media_publish failed' },
-                });
-                console.log(`[RECONCILE] Final DB status: FAILED`);
+                const isPubRateLimit =
+                  pubData?.error?.code === 4 ||
+                  pubData?.error?.code === 17 ||
+                  pubData?.error?.code === 32 ||
+                  pubErrMsg.includes('request limit');
+
+                if (isPubRateLimit) {
+                  console.warn(`[RECONCILE] Meta rate limit on media_publish for container ${pPost.externalPostId}. Deferring with 15m backoff.`);
+                  await prisma.platformPost.update({
+                    where: { id: pPost.id },
+                    data: {
+                      updatedAt: new Date(Date.now() + 15 * 60 * 1000),
+                      errorMessage: 'Meta rate limit backoff active on media_publish (15m)',
+                    },
+                  });
+                } else {
+                  newChildStatus = 'FAILED';
+                  await prisma.platformPost.update({
+                    where: { id: pPost.id },
+                    data: { status: 'FAILED', errorMessage: pubData.error?.message || 'media_publish failed', updatedAt: new Date() },
+                  });
+                  console.log(`[RECONCILE] Final DB status: FAILED`);
+                }
               }
             } else if (statusData.status_code === 'ERROR' || statusData.status_code === 'EXPIRED') {
               console.log(`[RECONCILE] Action taken: Marked FAILED`);
               newChildStatus = 'FAILED';
               await prisma.platformPost.update({
                 where: { id: pPost.id },
-                data: { status: 'FAILED', errorMessage: 'Instagram video processing failed' },
+                data: { status: 'FAILED', errorMessage: 'Instagram video processing failed', updatedAt: new Date() },
               });
               console.log(`[RECONCILE] Final DB status: FAILED`);
             } else {
-              console.log(`[RECONCILE] media_publish executed: false`);
+              // Video still transcoding: advance updatedAt so reconcile does not poll again for at least 60 seconds
+              await prisma.platformPost.update({
+                where: { id: pPost.id },
+                data: { updatedAt: new Date() },
+              });
+              console.log(`[RECONCILE] media_publish executed: false (container still transcoding)`);
             }
           } catch (err: any) {
             console.error(`[RECONCILE] Error querying Meta API:`, err);
@@ -1049,7 +1112,23 @@ export class PublishingEngine {
 
           if (canRetry) {
             retryingCount++;
-            const backoffMinutes = Math.pow(2, currentAttempts);
+            const errCodeStr = (result.errorCode || '').toUpperCase();
+            const errMsgStr = errMsg.toLowerCase();
+            const isMetaRateLimit =
+              errCodeStr.includes('META_4') ||
+              errCodeStr.includes('META_17') ||
+              errCodeStr.includes('META_32') ||
+              errCodeStr.includes('META_341') ||
+              errCodeStr.includes('META_613') ||
+              errMsgStr.includes('request limit') ||
+              errMsgStr.includes('rate limit');
+
+            // For Meta rate limits, use extended cooling backoff (16m, 32m, 64m) to let Meta's rate window clear
+            // For standard transient errors, use exponential backoff (2m, 4m, 8m)
+            const backoffMinutes = isMetaRateLimit
+              ? Math.max(15, Math.pow(2, currentAttempts + 3))
+              : Math.pow(2, currentAttempts);
+
             const nextScheduledAt = new Date(Date.now() + backoffMinutes * 60 * 1000);
 
             console.warn(`[PublishingEngine] PlatformPost ${pPost.id} (${pPost.platform}) retryable error on attempt ${currentAttempts}/${maxAttempts}. Next retry at ${nextScheduledAt.toISOString()}. Error: ${errMsg}`);
@@ -1223,6 +1302,7 @@ export class PublishingEngine {
       data: {
         status: finalStatus,
         publishedAt: resolvedPublishedAt,
+        ...(finalStatus === 'RETRYING' && retryingCount > 0 ? { scheduledFor: new Date(Date.now() + 15 * 60 * 1000) } : {}),
       },
     });
 

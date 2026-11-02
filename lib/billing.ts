@@ -163,21 +163,33 @@ export async function getPlanByCode(code: string) {
 async function getOrCreateUsagePeriod(workspaceId: string, now = new Date()) {
   const { periodStart, periodEnd } = getCurrentUsagePeriodRange(now);
 
-  return prisma.usagePeriod.upsert({
-    where: {
-      workspaceId_periodStart_periodEnd: {
+  try {
+    return await prisma.usagePeriod.upsert({
+      where: {
+        workspaceId_periodStart_periodEnd: {
+          workspaceId,
+          periodStart,
+          periodEnd,
+        },
+      },
+      update: {},
+      create: {
         workspaceId,
         periodStart,
         periodEnd,
       },
-    },
-    update: {},
-    create: {
-      workspaceId,
-      periodStart,
-      periodEnd,
-    },
-  });
+    });
+  } catch (err: any) {
+    const existing = await prisma.usagePeriod.findFirst({
+      where: {
+        workspaceId,
+        periodStart,
+        periodEnd,
+      },
+    });
+    if (existing) return existing;
+    throw err;
+  }
 }
 
 export async function getEffectivePlan(workspaceId: string, now = new Date()) {
