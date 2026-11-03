@@ -1270,8 +1270,13 @@ export default function CreatePostPage() {
 
       setPublishSuccess(data.publishResult);
 
-      if (data.publishResult?.overallStatus === 'PUBLISHED' || data.publishResult?.overallStatus === 'INBOX_DRAFT') {
-        // Reset the form fields ONLY upon genuine completion or draft upload
+      if (
+        data.publishResult?.overallStatus === 'PUBLISHED' ||
+        data.publishResult?.overallStatus === 'INBOX_DRAFT' ||
+        data.publishResult?.overallStatus === 'PROCESSING'
+      ) {
+        // Reset composer form fields upon genuine completion, draft upload, or asynchronous processing handoff.
+        // The publishSuccess banner remains visible with real-time status polling.
         setMasterCaption('');
         setMediaFile(null);
         setPlatformSettings(createDefaultPlatformSettings());
@@ -1322,6 +1327,12 @@ export default function CreatePostPage() {
           // ignore
         }
       }
+
+      // Reset composer fields upon successful scheduling
+      setMasterCaption('');
+      setMediaFile(null);
+      setPlatformSettings(createDefaultPlatformSettings());
+      setSyncCaptions(true);
 
       closeScheduleModal();
       router.push(`/calendar?date=${scheduleValues.date}`);

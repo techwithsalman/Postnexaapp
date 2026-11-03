@@ -339,7 +339,12 @@ export async function getWorkspaceUsage(workspaceId: string, now = new Date()) {
       where: { workspaceId },
     }),
     prisma.mediaAsset.aggregate({
-      where: { workspaceId },
+      where: {
+        workspaceId,
+        NOT: {
+          url: { startsWith: 'archived' },
+        },
+      },
       _sum: { size: true },
     }),
   ]);

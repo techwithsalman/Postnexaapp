@@ -8,6 +8,7 @@ import { EntitlementError, assertCanCreateBillablePost, recordPostUsage, getWork
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
 import { validateWorkspacePostTargets } from '@/lib/social-account-validation';
 import { resolveMediaAccessUrl } from '@/lib/storage/r2';
+import { extractObjectKey } from '@/lib/storage/r2-cleanup';
 
 function parseScheduleDate(body: any, timezone: string) {
   return parseScheduleDateInput(body, timezone || WORKSPACE_TIMEZONE);
@@ -234,12 +235,62 @@ export async function POST(req: NextRequest) {
       dedupePlatformSettingsByAccount(platformSettings || [])
     );
 
+    // Pre-flight Media Validation: verify media exists, belongs to workspace, and is NOT archived/purged
+    let validatedMediaAsset: any = null;
+    if (mediaAssetId) {
+      validatedMediaAsset = await prisma.mediaAsset.findUnique({
+        where: { id: mediaAssetId, workspaceId: session.workspaceId },
+        include: {
+          posts: {
+            select: { id: true, status: true },
+          },
+        },
+      });
+
+      if (!validatedMediaAsset) {
+        return NextResponse.json(
+          { error: 'The selected media file was not found. Please upload or select a valid media file.' },
+          { status: 400 }
+        );
+      }
+
+      const isUrlArchived = !validatedMediaAsset.url || validatedMediaAsset.url.startsWith('archived');
+      const isHistoricalPurged =
+        validatedMediaAsset.posts.length > 0 &&
+        validatedMediaAsset.posts.every(
+          (p: any) => p.status === 'PUBLISHED' || p.status === 'CANCELLED'
+        );
+
+      if (isUrlArchived || isHistoricalPurged) {
+        if (!isUrlArchived) {
+          const objKey = extractObjectKey(validatedMediaAsset.url);
+          if (objKey) {
+            await prisma.mediaAsset
+              .update({
+                where: { id: validatedMediaAsset.id },
+                data: { url: `archived://${objKey}` },
+              })
+              .catch(() => {});
+          }
+        }
+        return NextResponse.json(
+          {
+            error:
+              'The selected media file has already been archived after publishing. Please upload a fresh media file before publishing.',
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const hasYouTube = uniquePlatformSettings.some((p: any) => p.platform === 'YOUTUBE');
     if (hasYouTube) {
       if (!mediaAssetId) {
         return NextResponse.json({ error: 'Please upload a video before publishing to YouTube.' }, { status: 400 });
       }
-      // We could also check the mimeType here by querying Prisma if we want to be thorough, but client side usually checks this.
+      if (validatedMediaAsset && !validatedMediaAsset.mimeType.startsWith('video/')) {
+        return NextResponse.json({ error: 'YouTube requires a video file. The attached media is not a valid video.' }, { status: 400 });
+      }
     }
 
     if (!masterCaption && uniquePlatformSettings.length === 0) {

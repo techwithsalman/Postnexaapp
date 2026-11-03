@@ -23,6 +23,11 @@ export async function GET(req: NextRequest) {
 
     const where: any = {
       workspaceId: session.workspaceId,
+      NOT: {
+        url: {
+          startsWith: 'archived',
+        },
+      },
     };
 
     if (type === 'image') {
@@ -74,7 +79,14 @@ export async function GET(req: NextRequest) {
       }),
       prisma.mediaAsset.count({ where }),
       prisma.mediaAsset.aggregate({
-        where: { workspaceId: session.workspaceId },
+        where: {
+          workspaceId: session.workspaceId,
+          NOT: {
+            url: {
+              startsWith: 'archived',
+            },
+          },
+        },
         _sum: { size: true },
         _count: { id: true },
       }),

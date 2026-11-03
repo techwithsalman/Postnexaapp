@@ -486,6 +486,12 @@ export async function deleteR2Object(
 export async function resolveMediaAccessUrl(mediaUrl: string, workspaceId?: string): Promise<string> {
   if (!mediaUrl) return '';
 
+  // Detect and reject archived/purged media URLs
+  if (mediaUrl.startsWith('archived')) {
+    console.warn("[R2 Storage Resolver] Rejected archived media URL:", mediaUrl);
+    return '';
+  }
+
   // Detect and reject legacy invalid AWS S3 URLs
   if (mediaUrl.includes('amazonaws.com') || mediaUrl.includes('social-media-os-assets.s3')) {
     console.warn(`[R2 Storage Resolver] Flagged legacy invalid S3 URL: ${mediaUrl}`);

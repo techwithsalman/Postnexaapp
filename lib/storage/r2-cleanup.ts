@@ -1,4 +1,5 @@
 import prisma from '../prisma';
+import * as r2Storage from './r2';
 import { deleteR2Object, verifyR2ObjectWorkspaceOwnership } from './r2';
 
 export interface CleanupResult {
@@ -19,6 +20,13 @@ export const DEFAULT_ABANDONED_RETENTION_HOURS = 24; // Clean unattached uploads
  */
 export function extractObjectKey(mediaUrl: string): string {
   if (!mediaUrl) return '';
+  if (
+    mediaUrl.startsWith('archived://') ||
+    mediaUrl.startsWith('archived_pending://') ||
+    mediaUrl.startsWith('archived_retry://')
+  ) {
+    return mediaUrl.replace(/^archived(_pending|_retry)?:\/\//, '');
+  }
   if (mediaUrl.startsWith('/uploads/') || mediaUrl.startsWith('http://localhost') || mediaUrl.startsWith('http://127.0.0.1')) {
     return ''; // Local file - skip R2 deletion
   }
@@ -56,6 +64,10 @@ export async function canDeleteMediaAsset(
     return { canDelete: false, reason: 'MediaAsset record not found in database.' };
   }
 
+  if (!mediaAsset.url || mediaAsset.url.startsWith('archived://')) {
+    return { canDelete: false, reason: 'MediaAsset is already cleaned up and archived.' };
+  }
+
   const failedRetentionMs = (options?.failedRetentionHours ?? DEFAULT_FAILED_RETENTION_HOURS) * 3600 * 1000;
   const now = Date.now();
 
@@ -87,6 +99,18 @@ export async function canDeleteMediaAsset(
         };
       }
 
+      // Resumable upload check: if metadata contains active chunked upload session URLs, do not delete media
+      if (
+        pPost.metadata &&
+        (pPost.metadata.includes('youtubeUploadUrl') || pPost.metadata.includes('uploadUrl')) &&
+        pPost.status !== 'PUBLISHED'
+      ) {
+        return {
+          canDelete: false,
+          reason: `Associated PlatformPost ${pPost.id} (${pPost.platform}) has an active resumable upload session in progress.`,
+        };
+      }
+
       // If a platform post failed, check retention window to allow creator retries
       if (pPost.status === 'FAILED') {
         const postAgeMs = now - new Date(post.updatedAt).getTime();
@@ -109,7 +133,10 @@ export async function canDeleteMediaAsset(
 export async function safeCleanupMediaAsset(
   mediaAssetId: string,
   workspaceId: string,
-  options?: { failedRetentionHours?: number }
+  options?: {
+    failedRetentionHours?: number;
+    deleteR2Fn?: (objectKey: string, workspaceId: string) => Promise<{ success: boolean; error?: string }>;
+  }
 ): Promise<CleanupResult> {
   const mediaAsset = await prisma.mediaAsset.findUnique({
     where: { id: mediaAssetId },
@@ -126,6 +153,10 @@ export async function safeCleanupMediaAsset(
     return { mediaAssetId, success: false, action: 'SKIPPED', reason: err };
   }
 
+  if (!mediaAsset.url || mediaAsset.url.startsWith('archived://')) {
+    return { mediaAssetId, success: true, action: 'SKIPPED', reason: 'MediaAsset already cleaned up and archived.' };
+  }
+
   const check = await canDeleteMediaAsset(mediaAssetId, options);
   if (!check.canDelete) {
     return { mediaAssetId, success: true, action: 'SKIPPED', reason: check.reason };
@@ -136,9 +167,56 @@ export async function safeCleanupMediaAsset(
     return { mediaAssetId, success: true, action: 'SKIPPED', reason: 'Local file or non-R2 URL' };
   }
 
-  const deleteResult = await deleteR2Object(objectKey, workspaceId);
+  // Idempotent atomic claim to prevent concurrent worker duplicate execution:
+  // Transition URL to archived_pending://${objectKey} in the database
+  const claimResult = await prisma.mediaAsset.updateMany({
+    where: {
+      id: mediaAssetId,
+      workspaceId,
+      NOT: {
+        url: { startsWith: 'archived://' },
+      },
+    },
+    data: {
+      url: `archived_pending://${objectKey}`,
+    },
+  });
+
+  if (claimResult.count === 0) {
+    return { mediaAssetId, success: true, action: 'SKIPPED', reason: 'MediaAsset already cleaned up or claimed by concurrent worker' };
+  }
+
+  // Anti-Race Verification: Re-verify that NO active post was committed right before or during claim
+  const postClaimCheck = await canDeleteMediaAsset(mediaAssetId, options);
+  if (!postClaimCheck.canDelete) {
+    // A new post was committed! Rollback URL to original active objectKey
+    await prisma.mediaAsset
+      .update({
+        where: { id: mediaAssetId },
+        data: { url: objectKey },
+      })
+      .catch(() => {});
+
+    return {
+      mediaAssetId,
+      success: true,
+      action: 'SKIPPED',
+      reason: `Race prevented: Active post committed during claim (${postClaimCheck.reason})`,
+    };
+  }
+
+  const deleteFn = options?.deleteR2Fn || r2Storage.deleteR2Object;
+  const deleteResult = await deleteFn(objectKey, workspaceId);
 
   if (deleteResult.success) {
+    // Permanently mark as archived://${objectKey}
+    await prisma.mediaAsset
+      .update({
+        where: { id: mediaAssetId },
+        data: { url: `archived://${objectKey}` },
+      })
+      .catch(() => {});
+
     // Record activity audit log in database
     try {
       await prisma.activityLog.create({
@@ -155,6 +233,16 @@ export async function safeCleanupMediaAsset(
 
     return { mediaAssetId, success: true, action: 'DELETED', reason: check.reason };
   } else {
+    // R2 deletion failed: mark as archived_retry://${objectKey}
+    // This blocks user reuse while allowing scheduled cleanup worker to retry deletion
+    await prisma.mediaAsset
+      .update({
+        where: { id: mediaAssetId },
+        data: { url: `archived_retry://${objectKey}` },
+      })
+      .catch(() => {});
+
+    console.error(`[R2 Cleanup Guard] R2 deletion failed for asset ${mediaAssetId} (key: ${objectKey}):`, deleteResult.error);
     return { mediaAssetId, success: false, action: 'FAILED', reason: deleteResult.error || 'R2 delete operation failed' };
   }
 }
@@ -168,6 +256,11 @@ export async function processScheduledMediaCleanup(options?: {
 }) {
   const batchLimit = Math.min(options?.batchSize ?? 3, 5); // Bounded to prevent Cloudflare 50-subrequest ceiling
   const assets = await prisma.mediaAsset.findMany({
+    where: {
+      NOT: {
+        url: { startsWith: 'archived://' },
+      },
+    },
     take: batchLimit,
     orderBy: { createdAt: 'asc' },
   });

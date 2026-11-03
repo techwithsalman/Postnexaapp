@@ -28,7 +28,7 @@ export async function GET(
       },
     });
 
-    if (!asset) {
+    if (!asset || (asset.url && asset.url.startsWith('archived'))) {
       return NextResponse.json({ error: 'Media asset not found' }, { status: 404 });
     }
 
