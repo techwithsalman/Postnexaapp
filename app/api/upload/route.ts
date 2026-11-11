@@ -26,6 +26,11 @@ export async function POST(req: NextRequest) {
 
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
+    const rawDuration = formData.get('duration');
+    const parsedDuration =
+      typeof rawDuration === 'string' && rawDuration.trim() !== '' && isFinite(Number(rawDuration)) && Number(rawDuration) > 0
+        ? Number(rawDuration)
+        : null;
 
     if (!file) {
       return NextResponse.json({ error: 'No file uploaded.' }, { status: 400 });
@@ -69,6 +74,7 @@ export async function POST(req: NextRequest) {
         originalName: file.name,
         mimeType: normalizedMimeType,
         size: file.size,
+        duration: parsedDuration,
         url: stored.key || stored.url,
         thumbnailUrl: stored.url,
       },

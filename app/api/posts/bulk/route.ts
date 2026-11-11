@@ -4,6 +4,7 @@ import prisma from '@/lib/prisma';
 import { getSession } from '@/lib/auth';
 import { EntitlementError, assertCanCreateBillablePost, recordBatchPostUsage, getWorkspaceUsage } from '@/lib/billing';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
+import { prepareAndValidatePlatformTargets } from '@/lib/tiktok-compliance';
 
 export const dynamic = 'force-dynamic';
 
@@ -185,6 +186,29 @@ export async function POST(req: Request) {
       });
     }
 
+    // Validate TikTok Direct Post compliance before creating any bulk items
+    const preparedItems: Array<{ item: any; targets: any[] }> = [];
+    for (const item of itemsToCreate) {
+      const prepared = prepareAndValidatePlatformTargets({
+        platformSettings: item.platformSettings || [],
+        masterCaption: item.masterCaption,
+        requireTikTokCompliance: true,
+        initialPlatformStatus: 'SCHEDULED',
+      });
+      if (!prepared.valid) {
+        return NextResponse.json(
+          {
+            error:
+              prepared.error ||
+              'TikTok Direct Post is not supported in Bulk Upload without explicit privacy, commercial disclosure, and user consent. Please schedule TikTok Direct Posts individually from Create Post.',
+            code: prepared.errorCode,
+          },
+          { status: 400 }
+        );
+      }
+      preparedItems.push({ item, targets: prepared.targets });
+    }
+
     // Plan & entitlement checks for newly created items only
     const { postsThisMonth } = await getWorkspaceUsage(session.workspaceId);
     try {
@@ -204,14 +228,13 @@ export async function POST(req: Request) {
 
     // Create remaining posts with deterministic idempotency keys
     const newlyCreatedPosts: any[] = [];
-    for (const item of itemsToCreate) {
+    for (const { item, targets } of preparedItems) {
       const {
         id: clientItemId,
         mediaAssetId,
         masterCaption,
         scheduledFor,
         timezone,
-        platformSettings = [],
       } = item;
 
       // Stable deterministic ID if batchId is provided
@@ -231,16 +254,7 @@ export async function POST(req: Request) {
             timezone: timezone || 'UTC',
             mediaAssetId: mediaAssetId || null,
             platformPosts: {
-              create: platformSettings.map((plat: any) => ({
-                socialAccountId: plat.socialAccountId,
-                platform: plat.platform,
-                customCaption: plat.customCaption,
-                hashtags: plat.hashtags || '',
-                contentType: plat.contentType || 'POST',
-                visibility: plat.visibility || 'PUBLIC',
-                metadata: JSON.stringify(plat.metadata || {}),
-                status: 'SCHEDULED',
-              })),
+              create: targets,
             },
           },
         });

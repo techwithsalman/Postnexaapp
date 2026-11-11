@@ -12,7 +12,13 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { objectKey, filename, mimeType, size, thumbnailKey } = body;
+    const { objectKey, filename, mimeType, size, thumbnailKey, duration } = body;
+    const parsedDuration =
+      typeof duration === 'number' && isFinite(duration) && duration > 0
+        ? duration
+        : typeof duration === 'string' && duration.trim() !== '' && isFinite(Number(duration)) && Number(duration) > 0
+        ? Number(duration)
+        : null;
 
     if (!objectKey || !filename || !mimeType) {
       return NextResponse.json({ error: 'Missing required parameters.' }, { status: 400 });
@@ -64,6 +70,7 @@ export async function POST(req: NextRequest) {
         originalName: filename,
         mimeType: mimeType,
         size: size || 0,
+        duration: parsedDuration,
         url: objectKey, // Authoritative R2 storage key
         thumbnailUrl: thumbnailKey || null,
       },

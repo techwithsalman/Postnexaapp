@@ -993,7 +993,10 @@ export class PublishingEngine {
             mediaUrl: resolvedMediaUrl,
             mediaType,
             contentType: pPost.contentType || 'POST',
-            visibility: pPost.visibility || 'PUBLIC',
+            visibility:
+              pPost.platform === 'TIKTOK'
+                ? pPost.visibility || ''
+                : pPost.visibility || 'PUBLIC',
             metadata: metadataObj,
             accessToken: finalAccessToken,
             platformAccountId: pPost.socialAccount.platformAccountId,

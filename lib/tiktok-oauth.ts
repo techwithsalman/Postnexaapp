@@ -62,8 +62,11 @@ export function isRealTikTokConfigured(): boolean {
 }
 
 export function isTikTokSandbox(): boolean {
+  const env = sanitizeEnv(getEnv('TIKTOK_ENVIRONMENT') || process.env.TIKTOK_ENVIRONMENT).toLowerCase();
+  if (env === 'sandbox') return true;
+  if (env === 'production' || env === 'live') return false;
   const clientKey = getTikTokClientKey();
-  return clientKey.startsWith('sb') || sanitizeEnv(getEnv('TIKTOK_ENVIRONMENT') || process.env.TIKTOK_ENVIRONMENT).toLowerCase() === 'sandbox';
+  return clientKey.startsWith('sb');
 }
 
 export function getTikTokEnvironmentInfo(baseUrl?: string) {

@@ -7,6 +7,7 @@ import { WORKSPACE_TIMEZONE, zonedDateTimeToUtcDate, parseScheduleDateInput } fr
 import { EntitlementError, assertCanCreateBillablePost, recordPostUsage } from '@/lib/billing';
 import { validateWorkspacePostTargets } from '@/lib/social-account-validation';
 import { resolveMediaAccessUrl } from '@/lib/storage/r2';
+import { isTikTokInboxDraftMode, prepareAndValidatePlatformTargets } from '@/lib/tiktok-compliance';
 
 function parseScheduleDate(body: any, timezone: string) {
   return parseScheduleDateInput(body, timezone || WORKSPACE_TIMEZONE);
@@ -133,6 +134,47 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       ? 'SCHEDULED'
       : 'DRAFT';
 
+    const validatedMediaAsset = mediaAssetId
+      ? await prisma.mediaAsset.findUnique({
+          where: { id: mediaAssetId, workspaceId: session.workspaceId },
+          select: { id: true, mimeType: true, duration: true, url: true },
+        })
+      : null;
+
+    if (mediaAssetId && !validatedMediaAsset) {
+      return NextResponse.json(
+        { error: 'The selected media file was not found.' },
+        { status: 400 }
+      );
+    }
+
+    const hasTikTokDirectPost = uniquePlatformSettings.some(
+      (p: any) => p.platform === 'TIKTOK' && !isTikTokInboxDraftMode(p.contentType, p.metadata)
+    );
+    if (hasTikTokDirectPost && (publishNow || nextStatus === 'SCHEDULED')) {
+      if (!mediaAssetId) {
+        return NextResponse.json({ error: 'Please upload a video before publishing to TikTok.' }, { status: 400 });
+      }
+      if (validatedMediaAsset && !validatedMediaAsset.mimeType.startsWith('video/')) {
+        return NextResponse.json({ error: 'TikTok requires a video file. The attached media is not a valid video.' }, { status: 400 });
+      }
+    }
+
+    const preparedTargets = prepareAndValidatePlatformTargets({
+      platformSettings: uniquePlatformSettings,
+      masterCaption,
+      mediaAsset: validatedMediaAsset,
+      requireTikTokCompliance: publishNow || nextStatus === 'SCHEDULED',
+      initialPlatformStatus: nextStatus === 'PROCESSING' ? 'QUEUED' : nextStatus,
+    });
+
+    if (!preparedTargets.valid) {
+      return NextResponse.json(
+        { error: preparedTargets.error || 'TikTok Direct Post validation failed.', code: preparedTargets.errorCode },
+        { status: 400 }
+      );
+    }
+
     const shouldCountSchedule = nextStatus === 'SCHEDULED' && existingPost.status !== 'SCHEDULED';
     const shouldCountPublish =
       publishNow && !['SCHEDULED', 'PUBLISHED', 'PARTIALLY_FAILED'].includes(existingPost.status);
@@ -162,32 +204,10 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     });
 
     await prisma.platformPost.createMany({
-      data: uniquePlatformSettings.map((p: any) => {
-        let metadataObj: any = p.metadata;
-        if (typeof metadataObj === 'string') {
-          try { metadataObj = JSON.parse(metadataObj); } catch { metadataObj = {}; }
-        } else if (!metadataObj) {
-          metadataObj = {};
-        }
-
-        if (p.platform === 'TIKTOK' && (p.visibility === 'SELF_ONLY' || p.visibility === 'PRIVATE')) {
-          metadataObj.allowComments = false;
-          metadataObj.allowDuet = false;
-          metadataObj.allowStitch = false;
-        }
-
-        return {
-          contentPostId: params.id,
-          socialAccountId: p.socialAccountId,
-          platform: p.platform,
-          customCaption: p.customCaption || null,
-          hashtags: p.hashtags || null,
-          contentType: p.contentType || 'POST',
-          visibility: p.visibility || 'PUBLIC',
-          metadata: JSON.stringify(metadataObj),
-          status: nextStatus === 'PROCESSING' ? 'QUEUED' : nextStatus,
-        };
-      }),
+      data: preparedTargets.targets.map((target) => ({
+        contentPostId: params.id,
+        ...target,
+      })),
     });
 
     const post = await prisma.contentPost.findUnique({

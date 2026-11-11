@@ -139,7 +139,11 @@ export default function BulkUploadPage() {
           const fetchedAccounts = (data.accounts || []).filter((a: any) => a.status === 'CONNECTED');
           setAccounts(fetchedAccounts);
           if (fetchedAccounts.length > 0) {
-            setSelectedAccountIds(fetchedAccounts.map((a: any) => a.id));
+            setSelectedAccountIds(
+              fetchedAccounts
+                .filter((a: any) => a.platform !== 'TIKTOK')
+                .map((a: any) => a.id)
+            );
           }
         }
       } catch (err) {
@@ -1025,29 +1029,44 @@ export default function BulkUploadPage() {
                   <span className="text-slate-400 text-sm">No accounts connected</span>
                 ) : (
                   accounts.map((acc) => {
-                    const isChecked = selectedAccountIds.includes(acc.id);
+                    const isTikTokDisabled = acc.platform === 'TIKTOK';
+                    const isChecked = !isTikTokDisabled && selectedAccountIds.includes(acc.id);
                     return (
                       <label
                         key={acc.id}
-                        className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-xs md:text-sm font-semibold cursor-pointer transition-colors ${
-                          isChecked
-                            ? 'bg-[#FFF4EE] border-[#F16A21] text-slate-900'
-                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'
+                        title={
+                          isTikTokDisabled
+                            ? 'Use Create Post for TikTok to complete required TikTok privacy, commercial content disclosure, and publishing consent.'
+                            : undefined
+                        }
+                        className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-xs md:text-sm font-semibold transition-colors ${
+                          isTikTokDisabled
+                            ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-75'
+                            : isChecked
+                            ? 'bg-[#FFF4EE] border-[#F16A21] text-slate-900 cursor-pointer'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 cursor-pointer'
                         }`}
                       >
                         <input
                           type="checkbox"
+                          disabled={isTikTokDisabled}
                           checked={isChecked}
                           onChange={() => {
+                            if (isTikTokDisabled) return;
                             setSelectedAccountIds((prev) =>
                               prev.includes(acc.id) ? prev.filter((p) => p !== acc.id) : [...prev, acc.id]
                             );
                             setScheduleGenerated(false);
                           }}
-                          className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21]"
+                          className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
                         />
                         <PlatformIcon platform={acc.platform} size={16} className="w-4 h-4 rounded" />
                         <span className="truncate">{acc.username || acc.name}</span>
+                        {isTikTokDisabled && (
+                          <span className="ml-auto text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">
+                            Create Post Only
+                          </span>
+                        )}
                       </label>
                     );
                   })

@@ -9,6 +9,7 @@ import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/b
 import { validateWorkspacePostTargets } from '@/lib/social-account-validation';
 import { resolveMediaAccessUrl } from '@/lib/storage/r2';
 import { extractObjectKey } from '@/lib/storage/r2-cleanup';
+import { isTikTokInboxDraftMode, prepareAndValidatePlatformTargets } from '@/lib/tiktok-compliance';
 
 function parseScheduleDate(body: any, timezone: string) {
   return parseScheduleDateInput(body, timezone || WORKSPACE_TIMEZONE);
@@ -320,6 +321,33 @@ export async function POST(req: NextRequest) {
       initialStatus = 'SCHEDULED';
     }
 
+    const hasTikTokDirectPost = uniquePlatformSettings.some(
+      (p: any) => p.platform === 'TIKTOK' && !isTikTokInboxDraftMode(p.contentType, p.metadata)
+    );
+    if (hasTikTokDirectPost && (publishNow || initialStatus === 'SCHEDULED')) {
+      if (!mediaAssetId) {
+        return NextResponse.json({ error: 'Please upload a video before publishing to TikTok.' }, { status: 400 });
+      }
+      if (validatedMediaAsset && !validatedMediaAsset.mimeType.startsWith('video/')) {
+        return NextResponse.json({ error: 'TikTok requires a video file. The attached media is not a valid video.' }, { status: 400 });
+      }
+    }
+
+    const preparedTargets = prepareAndValidatePlatformTargets({
+      platformSettings: uniquePlatformSettings,
+      masterCaption,
+      mediaAsset: validatedMediaAsset,
+      requireTikTokCompliance: publishNow || initialStatus === 'SCHEDULED',
+      initialPlatformStatus: initialStatus === 'PROCESSING' ? 'QUEUED' : initialStatus,
+    });
+
+    if (!preparedTargets.valid) {
+      return NextResponse.json(
+        { error: preparedTargets.error || 'TikTok Direct Post validation failed.', code: preparedTargets.errorCode },
+        { status: 400 }
+      );
+    }
+
     if (publishNow || initialStatus === 'SCHEDULED') {
       await assertCanCreateBillablePost(session.workspaceId, publishNow ? 'publish' : 'schedule');
     }
@@ -336,31 +364,7 @@ export async function POST(req: NextRequest) {
         timezone: timezone || WORKSPACE_TIMEZONE,
         mediaAssetId: mediaAssetId || null,
         platformPosts: {
-          create: uniquePlatformSettings.map((p: any) => {
-            let metadataObj: any = p.metadata;
-            if (typeof metadataObj === 'string') {
-              try { metadataObj = JSON.parse(metadataObj); } catch { metadataObj = {}; }
-            } else if (!metadataObj) {
-              metadataObj = {};
-            }
-
-            if (p.platform === 'TIKTOK' && (p.visibility === 'SELF_ONLY' || p.visibility === 'PRIVATE')) {
-              metadataObj.allowComments = false;
-              metadataObj.allowDuet = false;
-              metadataObj.allowStitch = false;
-            }
-
-            return {
-              socialAccountId: p.socialAccountId,
-              platform: p.platform,
-              customCaption: p.customCaption || null,
-              hashtags: p.hashtags || null,
-              contentType: p.contentType || 'POST',
-              visibility: p.visibility || 'PUBLIC',
-              metadata: JSON.stringify(metadataObj),
-              status: initialStatus === 'PROCESSING' ? 'QUEUED' : initialStatus,
-            };
-          }),
+          create: preparedTargets.targets,
         },
       },
       include: {

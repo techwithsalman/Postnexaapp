@@ -17,6 +17,16 @@ import {
 } from '@/lib/timezone';
 import { SUPPORTED_PLATFORM_IDS } from '@/lib/platforms';
 import {
+  type TikTokCreatorInfo,
+  TIKTOK_MAX_TITLE_LENGTH,
+  TIKTOK_POLICY_URLS,
+  getTikTokPrivacyLabel,
+  getTikTokTitleLength,
+  getTikTokCommercialBadgeLabel,
+  normalizeTikTokPrivacy,
+  validateTikTokDirectPostCompliance,
+} from '@/lib/tiktok-compliance';
+import {
   ArrowLeft,
   Upload,
   Image as ImageIcon,
@@ -59,11 +69,15 @@ interface PlatformSettingsState {
   linkUrl: string;
   boardName?: string;
   youtubeTitle: string;
-    categoryId: string;
-    audience: string;
-    youtubeTitleManualOverride?: boolean;
-    youtubeDescManualOverride?: boolean;
-  }
+  categoryId: string;
+  audience: string;
+  youtubeTitleManualOverride?: boolean;
+  youtubeDescManualOverride?: boolean;
+  commercialDisclosureEnabled?: boolean;
+  brandOrganicToggle?: boolean;
+  brandContentToggle?: boolean;
+  tiktokConsentAccepted?: boolean;
+}
 
 interface MediaFileState {
   id: string;
@@ -72,6 +86,7 @@ interface MediaFileState {
   name: string;
   size: number;
   mimeType: string;
+  duration?: number | null;
 }
 
 interface ComposerDraftState {
@@ -99,6 +114,7 @@ interface EditablePostResponse {
     originalName: string;
     size: number;
     mimeType: string;
+    duration?: number | null;
   } | null;
   platformPosts: Array<{
     id: string;
@@ -147,15 +163,19 @@ const DEFAULT_PLATFORM_SETTINGS: Record<string, PlatformSettingsState> = {
     caption: '',
     hashtags: '#fyp #trending #viral',
     contentType: 'VIDEO',
-    visibility: 'PUBLIC_TO_EVERYONE',
-    allowComments: true,
+    visibility: '',
+    allowComments: false,
     hideLikes: false,
-    allowDuet: true,
-    allowStitch: true,
+    allowDuet: false,
+    allowStitch: false,
     linkUrl: '',
     youtubeTitle: '',
     categoryId: '22',
     audience: 'PUBLIC',
+    commercialDisclosureEnabled: false,
+    brandOrganicToggle: false,
+    brandContentToggle: false,
+    tiktokConsentAccepted: false,
   },
   LINKEDIN: {
     caption: '',
@@ -277,6 +297,9 @@ export default function CreatePostPage() {
   const [activeTab, setActiveTab] = useState<string>('ALL');
   const [pinterestBoards, setPinterestBoards] = useState<any[]>([]);
   const [fetchingBoards, setFetchingBoards] = useState(false);
+  const [tiktokCreatorInfo, setTiktokCreatorInfo] = useState<TikTokCreatorInfo | null>(null);
+  const [fetchingTikTokCreatorInfo, setFetchingTikTokCreatorInfo] = useState(false);
+  const [tiktokCreatorInfoError, setTiktokCreatorInfoError] = useState('');
   const [previewPlatform, setPreviewPlatform] = useState<string>('INSTAGRAM');
 
   // Modals
@@ -386,15 +409,21 @@ export default function CreatePostPage() {
           if (cType.includes('application/json')) {
             const data = await res.json().catch(() => ({}));
             if (data.success && data.post) {
-              if (data.post.status === 'PUBLISHED') {
+              if (
+                data.post.status === 'PUBLISHED' ||
+                data.post.status === 'INBOX_DRAFT'
+              ) {
                 setPublishSuccess((prev: any) => ({
                   ...prev,
-                  overallStatus: 'PUBLISHED',
+                  overallStatus: data.post.status,
                   platformResults: data.post.platformPosts.map((p: any) => ({
                     platformPostId: p.id,
                     platform: p.platform,
                     status: p.status,
-                    statusMessage: p.errorMessage || (p.status === 'PUBLISHED' ? `Published live on ${p.platform}` : undefined),
+                    statusMessage:
+                      p.status === 'INBOX_DRAFT'
+                        ? 'Sent to TikTok Creator Inbox (Draft upload)'
+                        : p.errorMessage || (p.status === 'PUBLISHED' ? `Published live on ${p.platform}` : undefined),
                     externalPostUrl: p.externalPostUrl,
                   })),
                 }));
@@ -403,14 +432,18 @@ export default function CreatePostPage() {
                 setPlatformSettings(createDefaultPlatformSettings());
                 setSyncCaptions(true);
                 clearInterval(interval);
-              } else if (data.post.status === 'FAILED') {
+              } else if (
+                data.post.status === 'FAILED' ||
+                data.post.status === 'PARTIALLY_FAILED'
+              ) {
                 setPublishSuccess((prev: any) => ({
                   ...prev,
-                  overallStatus: 'FAILED',
+                  overallStatus: data.post.status,
                   platformResults: data.post.platformPosts.map((p: any) => ({
                     platformPostId: p.id,
                     platform: p.platform,
                     status: p.status,
+                    statusMessage: p.status === 'PUBLISHED' ? `Published live on ${p.platform}` : undefined,
                     errorMessage: p.errorMessage,
                     externalPostUrl: p.externalPostUrl,
                   })),
@@ -553,9 +586,9 @@ export default function CreatePostPage() {
             nextSettings[platformPost.platform]?.contentType ||
             'POST',
           visibility:
-            platformPost.visibility ||
-            nextSettings[platformPost.platform]?.visibility ||
-            'PUBLIC',
+            platformPost.visibility ??
+            nextSettings[platformPost.platform]?.visibility ??
+            (platformPost.platform === 'TIKTOK' ? '' : 'PUBLIC'),
         };
       });
 
@@ -590,6 +623,7 @@ export default function CreatePostPage() {
               name: post.mediaAsset.originalName,
               size: post.mediaAsset.size,
               mimeType: post.mediaAsset.mimeType,
+              duration: post.mediaAsset.duration ?? null,
             }
           : null
       );
@@ -789,6 +823,84 @@ export default function CreatePostPage() {
     loadAccounts();
   }, []);
 
+  const selectedTikTokAccount = accounts.find(
+    (a) => a.platform === 'TIKTOK' && selectedAccountIds.includes(a.id)
+  );
+
+  const fetchTikTokCreatorInfo = async (accountId: string) => {
+    setFetchingTikTokCreatorInfo(true);
+    setTiktokCreatorInfoError('');
+    try {
+      const res = await fetchWithDiagnostics(
+        'TIKTOK_CREATOR_INFO',
+        `/api/platforms/tiktok/creator-info?accountId=${encodeURIComponent(accountId)}`
+      );
+      const data = await res.json().catch(() => ({}));
+      const info = (data?.creatorInfo || null) as TikTokCreatorInfo | null;
+
+      if (!res.ok || !info) {
+        setTiktokCreatorInfo(null);
+        setTiktokCreatorInfoError(
+          data?.error || info?.errorMessage || 'Unable to fetch TikTok creator posting settings.'
+        );
+        return;
+      }
+
+      setTiktokCreatorInfo(info);
+      if (info.canPost === false) {
+        setTiktokCreatorInfoError(
+          info.errorMessage || 'Your TikTok account cannot currently publish. Please try again later.'
+        );
+      }
+
+      // Sync creator-level restrictions & disallow options not permitted by TikTok
+      setPlatformSettings((prev) => {
+        const currentTt = prev.TIKTOK || DEFAULT_PLATFORM_SETTINGS.TIKTOK;
+        const normalizedVis = normalizeTikTokPrivacy(currentTt.visibility);
+        const visAllowed =
+          !normalizedVis ||
+          !info.privacyLevelOptions?.length ||
+          info.privacyLevelOptions.includes(normalizedVis);
+
+        return {
+          ...prev,
+          TIKTOK: {
+            ...currentTt,
+            visibility: visAllowed ? normalizedVis : '',
+            allowComments: info.commentDisabled ? false : currentTt.allowComments,
+            allowDuet: info.duetDisabled ? false : currentTt.allowDuet,
+            allowStitch: info.stitchDisabled ? false : currentTt.allowStitch,
+          },
+        };
+      });
+    } catch (err: any) {
+      setTiktokCreatorInfo(null);
+      setTiktokCreatorInfoError(err?.message || 'Failed to load TikTok creator settings.');
+    } finally {
+      setFetchingTikTokCreatorInfo(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedTikTokAccount?.id) {
+      setTiktokCreatorInfo(null);
+      setTiktokCreatorInfoError('');
+      return;
+    }
+    fetchTikTokCreatorInfo(selectedTikTokAccount.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTikTokAccount?.id]);
+
+  // Keep Live Preview synced to a selected platform (especially when TikTok-only is chosen)
+  useEffect(() => {
+    const selectedPlats = accounts
+      .filter((a) => selectedAccountIds.includes(a.id))
+      .map((a) => a.platform);
+    if (selectedPlats.length > 0 && !selectedPlats.includes(previewPlatform)) {
+      setPreviewPlatform(selectedPlats[0]);
+    }
+  }, [accounts, selectedAccountIds, previewPlatform]);
+
   // Handle Master Caption change with sync logic
   const handleMasterCaptionChange = (text: string) => {
     setMasterCaption(text);
@@ -903,21 +1015,34 @@ export default function CreatePostPage() {
         if (key === 'caption') platState.youtubeDescManualOverride = true;
       }
 
-      if (platform === 'TIKTOK' && key === 'visibility') {
-        if (value === 'SELF_ONLY') {
-          platState.allowComments = false;
-          platState.allowDuet = false;
-          platState.allowStitch = false;
-        } else {
-          platState.allowComments = true;
-          platState.allowDuet = true;
-          platState.allowStitch = true;
+      if (platform === 'TIKTOK') {
+        if (key === 'visibility') {
+          const normalizedVis = normalizeTikTokPrivacy(String(value || ''));
+          platState.visibility = normalizedVis;
+          if (normalizedVis === 'SELF_ONLY') {
+            platState.allowComments = false;
+            platState.allowDuet = false;
+            platState.allowStitch = false;
+          }
+          // Do NOT auto-enable comments/duet/stitch when switching away from SELF_ONLY (TikTok UX Point 2)
         }
-      }
 
-      if (platform === 'TIKTOK' && platState.visibility === 'SELF_ONLY') {
-        if (key === 'allowComments' || key === 'allowDuet' || key === 'allowStitch') {
-          platState[key] = false;
+        if (key === 'commercialDisclosureEnabled' && !value) {
+          platState.brandOrganicToggle = false;
+          platState.brandContentToggle = false;
+        }
+
+        if (key === 'brandContentToggle' && value) {
+          if (normalizeTikTokPrivacy(platState.visibility) === 'SELF_ONLY') {
+            // Branded content cannot use private (SELF_ONLY) visibility (TikTok UX Point 3)
+            platState.visibility = '';
+          }
+        }
+
+        if (normalizeTikTokPrivacy(platState.visibility) === 'SELF_ONLY') {
+          if (key === 'allowComments' || key === 'allowDuet' || key === 'allowStitch') {
+            platState[key] = false;
+          }
         }
       }
       
@@ -976,6 +1101,33 @@ export default function CreatePostPage() {
         return file.type || 'application/octet-stream';
       })();
 
+      const extractedDurationSeconds: number | null = await (async () => {
+        if (!detectedMime.startsWith('video/') || typeof document === 'undefined') return null;
+        return await new Promise<number | null>((resolve) => {
+          let settled = false;
+          const finish = (val: number | null) => {
+            if (settled) return;
+            settled = true;
+            URL.revokeObjectURL(objUrl);
+            resolve(val);
+          };
+          const video = document.createElement('video');
+          const objUrl = URL.createObjectURL(file);
+          const timeoutId = window.setTimeout(() => finish(null), 3000);
+          video.preload = 'metadata';
+          video.onloadedmetadata = () => {
+            window.clearTimeout(timeoutId);
+            const dur = video.duration;
+            finish(typeof dur === 'number' && isFinite(dur) && dur > 0 ? Math.round(dur * 100) / 100 : null);
+          };
+          video.onerror = () => {
+            window.clearTimeout(timeoutId);
+            finish(null);
+          };
+          video.src = objUrl;
+        });
+      })();
+
       // 1. Attempt direct browser-to-R2 upload via Presigned URL (faster, offloads server bandwidth)
       try {
         const presignedRes = await fetchWithDiagnostics('MEDIA_PRESIGN', '/api/upload/presigned', {
@@ -1004,7 +1156,8 @@ export default function CreatePostPage() {
                 objectKey: presignedData.objectKey,
                 filename: file.name,
                 mimeType: targetMime,
-                size: file.size
+                size: file.size,
+                duration: extractedDurationSeconds,
               })
             });
 
@@ -1027,6 +1180,9 @@ export default function CreatePostPage() {
         console.log('[Media Upload Fallback] Performing resilient server-side R2 upload via /api/upload...');
         const formData = new FormData();
         formData.append('file', file);
+        if (extractedDurationSeconds !== null) {
+          formData.append('duration', String(extractedDurationSeconds));
+        }
 
         const serverRes = await fetchWithDiagnostics('MEDIA_SERVER_UPLOAD', '/api/upload', {
           method: 'POST',
@@ -1050,6 +1206,7 @@ export default function CreatePostPage() {
           mimeType: data.media.mimeType,
           name: data.media.originalName || data.media.filename || file.name,
           size: data.media.size || file.size,
+          duration: data.media.duration ?? extractedDurationSeconds,
         });
         setErrorMessage('');
         setErrorSource('');
@@ -1070,6 +1227,14 @@ export default function CreatePostPage() {
       .filter((a) => selectedAccountIds.includes(a.id))
       .map((a) => {
         const platSet = platformSettings[a.platform] || DEFAULT_PLATFORM_SETTINGS[a.platform];
+        const metadataPayload =
+          a.platform === 'TIKTOK'
+            ? {
+                ...platSet,
+                mediaDurationSeconds: mediaFile?.duration ?? null,
+                tiktokCreatorInfoSnapshot: tiktokCreatorInfo || null,
+              }
+            : platSet;
         return {
           socialAccountId: a.id,
           platform: a.platform,
@@ -1077,7 +1242,7 @@ export default function CreatePostPage() {
           hashtags: platSet.hashtags,
           contentType: platSet.contentType,
           visibility: platSet.visibility,
-          metadata: platSet,
+          metadata: metadataPayload,
         };
       });
 
@@ -1165,6 +1330,32 @@ export default function CreatePostPage() {
       }
       if (mediaFile.mimeType && !mediaFile.mimeType.startsWith('video/')) {
         return 'TikTok is a video-first platform and requires a video file. Exported image designs are ideal as video covers. Please attach a video or deselect TikTok to publish directly to Instagram, Facebook, LinkedIn, Pinterest, or X.';
+      }
+      const ttSet = platformSettings.TIKTOK || DEFAULT_PLATFORM_SETTINGS.TIKTOK;
+      const isDirectPostMode = ttSet.contentType !== 'INBOX_DRAFT';
+      if (isDirectPostMode) {
+        if (fetchingTikTokCreatorInfo) {
+          return 'Loading TikTok creator posting settings. Please wait a moment before publishing.';
+        }
+        if (tiktokCreatorInfoError && !tiktokCreatorInfo?.canPost) {
+          return tiktokCreatorInfoError;
+        }
+        const ttCompliance = validateTikTokDirectPostCompliance({
+          contentType: ttSet.contentType,
+          visibility: ttSet.visibility,
+          caption: syncCaptions ? masterCaption : ttSet.caption,
+          hashtags: ttSet.hashtags,
+          metadata: ttSet,
+          mediaMimeType: mediaFile.mimeType,
+          mediaDurationSeconds: mediaFile.duration ?? null,
+          creatorInfo: tiktokCreatorInfo,
+          requireConsent: true,
+          requirePrivacy: true,
+          requireCreatorCanPost: true,
+        });
+        if (!ttCompliance.valid) {
+          return ttCompliance.error || 'Please complete all required TikTok Direct Post compliance settings.';
+        }
       }
     }
 
@@ -1345,6 +1536,42 @@ export default function CreatePostPage() {
   };
 
   const selectedAccounts = accounts.filter((a) => selectedAccountIds.includes(a.id));
+  const isTikTokSelected = selectedAccounts.some((a) => a.platform === 'TIKTOK');
+  const tiktokSettings = platformSettings.TIKTOK || DEFAULT_PLATFORM_SETTINGS.TIKTOK;
+  const isTikTokDirectPost = isTikTokSelected && tiktokSettings.contentType !== 'INBOX_DRAFT';
+  const tiktokTitleLength = getTikTokTitleLength(
+    syncCaptions ? masterCaption : tiktokSettings.caption,
+    tiktokSettings.hashtags
+  );
+  const tiktokCommercialBadge = getTikTokCommercialBadgeLabel(
+    tiktokSettings.commercialDisclosureEnabled,
+    tiktokSettings.brandOrganicToggle,
+    tiktokSettings.brandContentToggle
+  );
+  const tiktokComplianceEval = isTikTokDirectPost
+    ? validateTikTokDirectPostCompliance({
+        contentType: tiktokSettings.contentType,
+        visibility: tiktokSettings.visibility,
+        caption: syncCaptions ? masterCaption : tiktokSettings.caption,
+        hashtags: tiktokSettings.hashtags,
+        metadata: tiktokSettings,
+        mediaMimeType: mediaFile?.mimeType,
+        mediaDurationSeconds: mediaFile?.duration ?? null,
+        creatorInfo: tiktokCreatorInfo,
+        requireConsent: true,
+        requirePrivacy: true,
+        requireCreatorCanPost: true,
+      })
+    : null;
+  const tiktokDirectPostBlockReason = isTikTokDirectPost
+    ? fetchingTikTokCreatorInfo
+      ? 'Loading TikTok creator info...'
+      : tiktokCreatorInfoError && !tiktokCreatorInfo?.canPost
+      ? tiktokCreatorInfoError
+      : tiktokComplianceEval && !tiktokComplianceEval.valid
+      ? tiktokComplianceEval.error || 'Complete required TikTok Direct Post settings before posting.'
+      : null
+    : null;
 
   const currentPreviewPlatform = previewPlatform;
   const hasCaption = !!(platformSettings[currentPreviewPlatform]?.caption || masterCaption);
@@ -1567,6 +1794,12 @@ export default function CreatePostPage() {
                 </div>
               ))}
             </div>
+            {publishSuccess.overallStatus === 'PROCESSING' &&
+              publishSuccess.platformResults?.some((r: any) => r.platform === 'TIKTOK') && (
+                <p className="mt-3 text-xs font-medium text-orange-900 bg-orange-100/80 border border-orange-200 rounded-xl px-3.5 py-2.5">
+                  Your TikTok video has been submitted and may take a few minutes to finish processing before it appears on your profile.
+                </p>
+              )}
           </div>
         )}
 
@@ -2104,9 +2337,36 @@ export default function CreatePostPage() {
               )}
 
               {/* TIKTOK */}
-              {(activeTab === 'ALL' || activeTab === 'TIKTOK') && (
-                <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-4">
-                  <div className="flex items-center justify-between">
+              {(activeTab === 'ALL' || activeTab === 'TIKTOK') && (() => {
+                const ttVis = normalizeTikTokPrivacy(tiktokSettings.visibility);
+                const isTikTokSelfOnly = ttVis === 'SELF_ONLY';
+                const privacyOptions = tiktokCreatorInfo?.privacyLevelOptions || [];
+                const onlySelfOnlyPermitted =
+                  privacyOptions.length === 1 && privacyOptions[0] === 'SELF_ONLY';
+                const disclosureOn = !!tiktokSettings.commercialDisclosureEnabled;
+                const brandOrganic = !!tiktokSettings.brandOrganicToggle;
+                const brandContent = !!tiktokSettings.brandContentToggle;
+                const disclosureIncomplete = disclosureOn && !brandOrganic && !brandContent;
+                const commentDisabled =
+                  isTikTokSelfOnly || !!tiktokCreatorInfo?.commentDisabled;
+                const duetDisabled =
+                  isTikTokSelfOnly ||
+                  !!tiktokCreatorInfo?.duetDisabled ||
+                  (!!mediaFile && !mediaFile.mimeType.startsWith('video/'));
+                const stitchDisabled =
+                  isTikTokSelfOnly ||
+                  !!tiktokCreatorInfo?.stitchDisabled ||
+                  (!!mediaFile && !mediaFile.mimeType.startsWith('video/'));
+                const maxDurationSec = tiktokCreatorInfo?.maxVideoPostDurationSec;
+                const durationExceeded =
+                  typeof mediaFile?.duration === 'number' &&
+                  typeof maxDurationSec === 'number' &&
+                  maxDurationSec > 0 &&
+                  mediaFile.duration > maxDurationSec;
+
+                return (
+                <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-5">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="flex items-center gap-2.5">
                       <PlatformIcon platform="TIKTOK" size={22} className="w-5.5 h-5.5 rounded-lg" />
                       <span className="text-base font-bold text-slate-900">TikTok Settings</span>
@@ -2127,11 +2387,73 @@ export default function CreatePostPage() {
                           <span>AI Caption</span>
                         </button>
                       )}
-                      <span className="text-xs font-semibold text-slate-500">
-                        {platformSettings.TIKTOK?.caption?.length || 0} / 4,000 chars
+                      <span
+                        className={`text-xs font-semibold ${
+                          tiktokTitleLength > TIKTOK_MAX_TITLE_LENGTH ? 'text-rose-600 font-bold' : 'text-slate-500'
+                        }`}
+                      >
+                        {tiktokTitleLength} / {TIKTOK_MAX_TITLE_LENGTH.toLocaleString()} chars
                       </span>
                     </div>
                   </div>
+
+                  {/* Point 1: Live TikTok Creator Info Header & Availability Guard */}
+                  {selectedTikTokAccount && (
+                    <div className="p-3.5 rounded-xl bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {tiktokCreatorInfo?.creatorAvatarUrl || selectedTikTokAccount.profileImageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={tiktokCreatorInfo?.creatorAvatarUrl || selectedTikTokAccount.profileImageUrl}
+                            alt={tiktokCreatorInfo?.creatorNickname || selectedTikTokAccount.name}
+                            className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs font-bold shrink-0">
+                            {(tiktokCreatorInfo?.creatorNickname || selectedTikTokAccount.name || 'T')[0].toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 truncate">
+                            {tiktokCreatorInfo?.creatorNickname || selectedTikTokAccount.name}
+                          </div>
+                          <div className="text-xs text-slate-500 truncate">
+                            @{((tiktokCreatorInfo?.creatorUsername || selectedTikTokAccount.username) || '').replace(/^@/, '')}
+                            {typeof maxDurationSec === 'number' && maxDurationSec > 0 && (
+                              <span className="ml-2 text-slate-600 font-medium">
+                                • Max video length: {maxDurationSec >= 60 ? `${Math.floor(maxDurationSec / 60)}m` : `${maxDurationSec}s`}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => fetchTikTokCreatorInfo(selectedTikTokAccount.id)}
+                        disabled={fetchingTikTokCreatorInfo}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors disabled:opacity-50 shrink-0 self-start sm:self-center"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${fetchingTikTokCreatorInfo ? 'animate-spin' : ''}`} />
+                        <span>{fetchingTikTokCreatorInfo ? 'Checking...' : 'Refresh Creator Info'}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {tiktokCreatorInfoError && !tiktokCreatorInfo?.canPost && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{tiktokCreatorInfoError}</span>
+                    </div>
+                  )}
+
+                  {durationExceeded && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>
+                        Attached video duration ({Math.ceil(mediaFile!.duration!)}s) exceeds your TikTok account limit of {maxDurationSec}s. Please upload a shorter video.
+                      </span>
+                    </div>
+                  )}
 
                   <div>
                     <label className="block text-xs md:text-sm font-bold text-slate-700 mb-1.5">
@@ -2140,7 +2462,7 @@ export default function CreatePostPage() {
                     <textarea
                       rows={3}
                       disabled={syncCaptions}
-                      value={platformSettings.TIKTOK?.caption}
+                      value={tiktokSettings.caption}
                       onChange={(e) => updatePlatformSetting('TIKTOK', 'caption', e.target.value)}
                       placeholder="Custom TikTok caption..."
                       className="w-full p-3.5 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#F16A21]/20 focus:border-[#F16A21] disabled:opacity-60 leading-relaxed"
@@ -2153,33 +2475,54 @@ export default function CreatePostPage() {
                         Publishing Method
                       </label>
                       <select
-                        value={platformSettings.TIKTOK?.contentType || 'VIDEO'}
+                        value={tiktokSettings.contentType || 'VIDEO'}
                         onChange={(e) => updatePlatformSetting('TIKTOK', 'contentType', e.target.value)}
                         className="w-full p-3 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#F16A21]/20 focus:border-[#F16A21] font-semibold"
                       >
                         <option value="VIDEO">Direct Post (video.publish - Production)</option>
-                        <option value="INBOX_DRAFT">Creator Inbox (video.upload - Sandbox Demo)</option>
+                        <option value="INBOX_DRAFT">Creator Inbox (video.upload - Draft)</option>
                       </select>
-                      {platformSettings.TIKTOK?.contentType === 'INBOX_DRAFT' && (
+                      {tiktokSettings.contentType === 'INBOX_DRAFT' && (
                         <p className="text-[11px] text-[#F16A21] mt-1 font-medium">
-                          ✓ Supported for Sandbox testing & recording App Review demo video.
+                          Uploads video to your TikTok app Inbox as a draft for final editing.
                         </p>
                       )}
                     </div>
 
                     <div>
                       <label className="block text-xs md:text-sm font-bold text-slate-700 mb-1.5">
-                        Privacy Level
+                        Who can view this video <span className="text-rose-500">*</span>
                       </label>
                       <select
-                        value={platformSettings.TIKTOK?.visibility}
+                        value={ttVis}
+                        disabled={tiktokSettings.contentType === 'INBOX_DRAFT' || fetchingTikTokCreatorInfo}
                         onChange={(e) => updatePlatformSetting('TIKTOK', 'visibility', e.target.value)}
-                        className="w-full p-3 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#F16A21]/20 focus:border-[#F16A21]"
+                        className={`w-full p-3 text-sm bg-white border rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#F16A21]/20 focus:border-[#F16A21] disabled:bg-slate-100 ${
+                          tiktokSettings.contentType !== 'INBOX_DRAFT' && !ttVis
+                            ? 'border-amber-400'
+                            : 'border-slate-200'
+                        }`}
                       >
-                        <option value="PUBLIC_TO_EVERYONE">Public to Everyone</option>
-                        <option value="MUTUAL_FOLLOW_FRIENDS">Friends Only</option>
-                        <option value="SELF_ONLY">Private (Self Only)</option>
+                        <option value="">Select privacy level...</option>
+                        {privacyOptions.map((opt) => {
+                          const disableSelfOnlyForBranded = opt === 'SELF_ONLY' && brandContent;
+                          return (
+                            <option
+                              key={opt}
+                              value={opt}
+                              disabled={disableSelfOnlyForBranded}
+                            >
+                              {getTikTokPrivacyLabel(opt)}
+                              {disableSelfOnlyForBranded ? ' (Unavailable for Branded Content)' : ''}
+                            </option>
+                          );
+                        })}
                       </select>
+                      {brandContent && (
+                        <p className="text-[11px] text-amber-700 mt-1 font-medium">
+                          Branded content visibility cannot be set to private.
+                        </p>
+                      )}
                     </div>
 
                     <div>
@@ -2188,7 +2531,7 @@ export default function CreatePostPage() {
                       </label>
                       <input
                         type="text"
-                        value={platformSettings.TIKTOK?.hashtags}
+                        value={tiktokSettings.hashtags}
                         onChange={(e) => updatePlatformSetting('TIKTOK', 'hashtags', e.target.value)}
                         placeholder="#fyp #viral"
                         className="w-full p-3 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#F16A21]/20 focus:border-[#F16A21]"
@@ -2196,52 +2539,259 @@ export default function CreatePostPage() {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-6 pt-2 text-sm text-slate-700">
-                    {(() => {
-                      const isTikTokSelfOnly = platformSettings.TIKTOK?.visibility === 'SELF_ONLY';
-                      return (
-                        <>
-                          <label className={`flex items-center gap-2.5 ${isTikTokSelfOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
-                            <input
-                              type="checkbox"
-                              disabled={isTikTokSelfOnly}
-                              checked={isTikTokSelfOnly ? false : !!platformSettings.TIKTOK?.allowComments}
-                              onChange={(e) => updatePlatformSetting('TIKTOK', 'allowComments', e.target.checked)}
-                              className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
-                            />
-                            <span>Allow Comments</span>
-                          </label>
-                          <label className={`flex items-center gap-2.5 ${isTikTokSelfOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
-                            <input
-                              type="checkbox"
-                              disabled={isTikTokSelfOnly}
-                              checked={isTikTokSelfOnly ? false : !!platformSettings.TIKTOK?.allowDuet}
-                              onChange={(e) => updatePlatformSetting('TIKTOK', 'allowDuet', e.target.checked)}
-                              className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
-                            />
-                            <span>Allow Duet</span>
-                          </label>
-                          <label className={`flex items-center gap-2.5 ${isTikTokSelfOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
-                            <input
-                              type="checkbox"
-                              disabled={isTikTokSelfOnly}
-                              checked={isTikTokSelfOnly ? false : !!platformSettings.TIKTOK?.allowStitch}
-                              onChange={(e) => updatePlatformSetting('TIKTOK', 'allowStitch', e.target.checked)}
-                              className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
-                            />
-                            <span>Allow Stitch</span>
-                          </label>
-                          {isTikTokSelfOnly && (
-                            <p className="w-full text-xs text-slate-500 font-medium -mt-2">
-                              TikTok automatically disables interactions (comments, duet, stitch) for Private (Self Only) videos.
-                            </p>
-                          )}
-                        </>
-                      );
-                    })()}
+                  {/* Point 2: Interaction Settings (Default OFF, Disabled on Creator Settings or SELF_ONLY) */}
+                  <div className="pt-1">
+                    <div className="text-xs md:text-sm font-bold text-slate-700 mb-2">
+                      Allow users to
+                    </div>
+                    <div className="flex flex-wrap items-center gap-6 text-sm text-slate-700">
+                      <label
+                        title={
+                          isTikTokSelfOnly
+                            ? 'Comments are unavailable for Private videos.'
+                            : tiktokCreatorInfo?.commentDisabled
+                            ? 'Comments are disabled in your TikTok account privacy settings.'
+                            : undefined
+                        }
+                        className={`flex items-center gap-2.5 ${commentDisabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={commentDisabled}
+                          checked={commentDisabled ? false : !!tiktokSettings.allowComments}
+                          onChange={(e) => updatePlatformSetting('TIKTOK', 'allowComments', e.target.checked)}
+                          className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
+                        />
+                        <span>Comment</span>
+                      </label>
+
+                      <label
+                        title={
+                          isTikTokSelfOnly
+                            ? 'Duet is unavailable for Private videos.'
+                            : tiktokCreatorInfo?.duetDisabled
+                            ? 'Duet is disabled in your TikTok account privacy settings.'
+                            : undefined
+                        }
+                        className={`flex items-center gap-2.5 ${duetDisabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={duetDisabled}
+                          checked={duetDisabled ? false : !!tiktokSettings.allowDuet}
+                          onChange={(e) => updatePlatformSetting('TIKTOK', 'allowDuet', e.target.checked)}
+                          className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
+                        />
+                        <span>Duet</span>
+                      </label>
+
+                      <label
+                        title={
+                          isTikTokSelfOnly
+                            ? 'Stitch is unavailable for Private videos.'
+                            : tiktokCreatorInfo?.stitchDisabled
+                            ? 'Stitch is disabled in your TikTok account privacy settings.'
+                            : undefined
+                        }
+                        className={`flex items-center gap-2.5 ${stitchDisabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={stitchDisabled}
+                          checked={stitchDisabled ? false : !!tiktokSettings.allowStitch}
+                          onChange={(e) => updatePlatformSetting('TIKTOK', 'allowStitch', e.target.checked)}
+                          className="rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21] disabled:opacity-50"
+                        />
+                        <span>Stitch</span>
+                      </label>
+                    </div>
+                    {(isTikTokSelfOnly ||
+                      tiktokCreatorInfo?.commentDisabled ||
+                      tiktokCreatorInfo?.duetDisabled ||
+                      tiktokCreatorInfo?.stitchDisabled) && (
+                      <p className="text-xs text-slate-500 font-medium mt-2">
+                        {isTikTokSelfOnly
+                          ? 'Interactions (Comment, Duet, Stitch) are automatically disabled for Private (Only You) videos.'
+                          : 'Grayed-out interactions are disabled in your TikTok creator privacy settings.'}
+                      </p>
+                    )}
                   </div>
+
+                  {/* Point 3: Commercial Content Disclosure */}
+                  {tiktokSettings.contentType !== 'INBOX_DRAFT' && (
+                    <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
+                      <div className="flex items-start justify-between gap-4">
+                        <div>
+                          <div className="text-sm font-bold text-slate-900">
+                            Disclose commercial content
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                            Turn on to disclose that this video promotes goods or services in exchange for something of value. Your video could promote yourself, a third party, or both.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={disclosureOn}
+                          onClick={() =>
+                            updatePlatformSetting(
+                              'TIKTOK',
+                              'commercialDisclosureEnabled',
+                              !disclosureOn
+                            )
+                          }
+                          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                            disclosureOn ? 'bg-[#F16A21]' : 'bg-slate-300'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                              disclosureOn ? 'translate-x-6' : 'translate-x-1'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {disclosureOn && (
+                        <div className="pt-2 border-t border-slate-100 space-y-3">
+                          <label className="flex items-start gap-3 cursor-pointer p-2.5 rounded-xl hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-colors">
+                            <input
+                              type="checkbox"
+                              checked={brandOrganic}
+                              onChange={(e) =>
+                                updatePlatformSetting('TIKTOK', 'brandOrganicToggle', e.target.checked)
+                              }
+                              className="mt-0.5 rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21]"
+                            />
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-bold text-slate-900">Your brand</span>
+                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                                  Promotional content
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500">
+                                You are promoting yourself or your own business. This content will be classified as Brand Organic.
+                              </p>
+                            </div>
+                          </label>
+
+                          <label
+                            title={
+                              onlySelfOnlyPermitted
+                                ? 'Branded content visibility cannot be set to private.'
+                                : undefined
+                            }
+                            className={`flex items-start gap-3 p-2.5 rounded-xl border transition-colors ${
+                              onlySelfOnlyPermitted
+                                ? 'opacity-50 cursor-not-allowed bg-slate-50 border-slate-200'
+                                : 'cursor-pointer hover:bg-slate-50 border-transparent hover:border-slate-200'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={onlySelfOnlyPermitted}
+                              checked={onlySelfOnlyPermitted ? false : brandContent}
+                              onChange={(e) =>
+                                updatePlatformSetting('TIKTOK', 'brandContentToggle', e.target.checked)
+                              }
+                              className="mt-0.5 rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21]"
+                            />
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-bold text-slate-900">Branded content</span>
+                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-orange-50 text-[#F16A21] border border-orange-200">
+                                  Paid partnership
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500">
+                                You are promoting another brand or a third party. This content will be classified as Branded Content.
+                                {onlySelfOnlyPermitted && ' (Disabled: Branded content cannot be set to private.)'}
+                              </p>
+                            </div>
+                          </label>
+
+                          {disclosureIncomplete ? (
+                            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center gap-2">
+                              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                              <span>
+                                You need to indicate if your content promotes yourself, a third party, or both.
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="p-2.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium">
+                              Your video will be labeled as{' '}
+                              <span className="font-bold text-slate-900">
+                                &ldquo;{brandContent ? 'Paid partnership' : 'Promotional content'}&rdquo;
+                              </span>
+                              .
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Point 4: Conditional Compliance Declaration & Explicit User Consent */}
+                  {tiktokSettings.contentType !== 'INBOX_DRAFT' && (
+                    <div className="p-4 rounded-xl bg-orange-50/70 border border-orange-200 space-y-2.5">
+                      <p className="text-xs text-slate-700 leading-relaxed font-medium">
+                        {disclosureOn && brandContent ? (
+                          <>
+                            By posting, you agree to TikTok&apos;s{' '}
+                            <a
+                              href={TIKTOK_POLICY_URLS.brandedContentPolicy}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[#F16A21] font-bold underline hover:text-[#D95610]"
+                            >
+                              Branded Content Policy
+                            </a>{' '}
+                            and{' '}
+                            <a
+                              href={TIKTOK_POLICY_URLS.musicUsageConfirmation}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[#F16A21] font-bold underline hover:text-[#D95610]"
+                            >
+                              Music Usage Confirmation
+                            </a>
+                            .
+                          </>
+                        ) : (
+                          <>
+                            By posting, you agree to TikTok&apos;s{' '}
+                            <a
+                              href={TIKTOK_POLICY_URLS.musicUsageConfirmation}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[#F16A21] font-bold underline hover:text-[#D95610]"
+                            >
+                              Music Usage Confirmation
+                            </a>
+                            .
+                          </>
+                        )}
+                      </p>
+
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={!!tiktokSettings.tiktokConsentAccepted}
+                          onChange={(e) =>
+                            updatePlatformSetting('TIKTOK', 'tiktokConsentAccepted', e.target.checked)
+                          }
+                          className="mt-0.5 rounded border-slate-300 bg-white text-[#F16A21] w-4 h-4 accent-[#F16A21]"
+                        />
+                        <span className="text-xs font-bold text-slate-900 leading-relaxed">
+                          I confirm these TikTok post settings and consent to PostNexa publishing this video directly to my TikTok account.
+                        </span>
+                      </label>
+                    </div>
+                  )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* YOUTUBE */}
               {(activeTab === 'ALL' || activeTab === 'YOUTUBE') && (
@@ -2596,35 +3146,45 @@ export default function CreatePostPage() {
               </button>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 sm:gap-3.5 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={() => {
-                  setScheduleStep('FORM');
-                  setShowScheduleModal(true);
-                }}
-                disabled={publishing || selectedAccounts.length === 0}
-                className="flex items-center justify-center gap-2 px-5 py-3 text-sm font-bold rounded-2xl bg-[#FFF4EE] hover:bg-orange-100 text-[#F16A21] border border-orange-200 transition-colors disabled:opacity-50 w-full sm:w-auto"
-              >
-                <Clock className="w-4 h-4 text-[#F16A21]" />
-                <span>Schedule Post</span>
-              </button>
+            <div className="flex flex-col items-stretch sm:items-end gap-2 w-full sm:w-auto">
+              {tiktokDirectPostBlockReason && (
+                <div className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5 flex items-center gap-1.5 max-w-md">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>{tiktokDirectPostBlockReason}</span>
+                </div>
+              )}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 sm:gap-3.5 w-full sm:w-auto">
+                <button
+                  type="button"
+                  title={tiktokDirectPostBlockReason || undefined}
+                  onClick={() => {
+                    setScheduleStep('FORM');
+                    setShowScheduleModal(true);
+                  }}
+                  disabled={publishing || selectedAccounts.length === 0 || !!tiktokDirectPostBlockReason}
+                  className="flex items-center justify-center gap-2 px-5 py-3 text-sm font-bold rounded-2xl bg-[#FFF4EE] hover:bg-orange-100 text-[#F16A21] border border-orange-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed w-full sm:w-auto"
+                >
+                  <Clock className="w-4 h-4 text-[#F16A21]" />
+                  <span>Schedule Post</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setShowPublishConfirmModal(true)}
-                disabled={publishing || selectedAccounts.length === 0}
-                className="flex items-center gap-2.5 px-6 py-3 text-sm font-black rounded-2xl bg-[#F16A21] hover:bg-[#D95610] text-white shadow-lg shadow-orange-500/25 transition-all hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50"
-              >
-                {publishing ? (
-                  <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <>
-                    <Send className="w-4 h-4" />
-                    <span>Post Now ({selectedAccounts.length})</span>
-                  </>
-                )}
-              </button>
+                <button
+                  type="button"
+                  title={tiktokDirectPostBlockReason || undefined}
+                  onClick={() => setShowPublishConfirmModal(true)}
+                  disabled={publishing || selectedAccounts.length === 0 || !!tiktokDirectPostBlockReason}
+                  className="flex items-center justify-center gap-2.5 px-6 py-3 text-sm font-black rounded-2xl bg-[#F16A21] hover:bg-[#D95610] text-white shadow-lg shadow-orange-500/25 transition-all hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {publishing ? (
+                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      <span>Post Now ({selectedAccounts.length})</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2697,6 +3257,22 @@ export default function CreatePostPage() {
                     <h4 className="text-sm md:text-base font-bold text-slate-900 line-clamp-2">
                       {platformSettings.YOUTUBE?.youtubeTitle || 'Untitled YouTube Video'}
                     </h4>
+                  </div>
+                )}
+
+                {/* TikTok Commercial Disclosure & Creator Info in Preview */}
+                {previewPlatform === 'TIKTOK' && (
+                  <div className="flex flex-wrap items-center gap-2 mb-3">
+                    {tiktokCommercialBadge && (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-900 text-white">
+                        {tiktokCommercialBadge}
+                      </span>
+                    )}
+                    {normalizeTikTokPrivacy(tiktokSettings.visibility) && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white border border-slate-200 text-slate-600">
+                        {getTikTokPrivacyLabel(normalizeTikTokPrivacy(tiktokSettings.visibility))}
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -2790,7 +3366,7 @@ export default function CreatePostPage() {
               Your post will immediately be broadcast across:
             </p>
 
-            <div className="space-y-2.5 mb-8">
+            <div className="space-y-2.5 mb-6">
               {selectedAccounts.map((acc) => (
                 <div
                   key={acc.id}
@@ -2804,6 +3380,37 @@ export default function CreatePostPage() {
                 </div>
               ))}
             </div>
+
+            {isTikTokSelected && (
+              <div className="mb-6 p-3.5 rounded-xl bg-orange-50/70 border border-orange-200 space-y-2 text-xs text-slate-700">
+                <div className="font-bold text-slate-900">TikTok Direct Post Summary</div>
+                {isTikTokDirectPost ? (
+                  <>
+                    <div>
+                      Privacy:{' '}
+                      <span className="font-semibold">
+                        {getTikTokPrivacyLabel(normalizeTikTokPrivacy(tiktokSettings.visibility))}
+                      </span>
+                      {tiktokCommercialBadge && (
+                        <>
+                          {' '}• Disclosure: <span className="font-semibold">{tiktokCommercialBadge}</span>
+                        </>
+                      )}
+                    </div>
+                    <div>
+                      {tiktokSettings.commercialDisclosureEnabled && tiktokSettings.brandContentToggle
+                        ? 'By posting, you agree to TikTok\u2019s Branded Content Policy and Music Usage Confirmation.'
+                        : 'By posting, you agree to TikTok\u2019s Music Usage Confirmation.'}
+                    </div>
+                  </>
+                ) : (
+                  <div>Content will be sent to your TikTok Creator Inbox as a draft.</div>
+                )}
+                <div className="text-orange-900 font-medium">
+                  Note: Uploaded TikTok videos may take a few minutes to process before appearing on your profile.
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-3.5">
               <button

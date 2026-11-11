@@ -14,17 +14,15 @@ import {
 import { DEMO_SOCIAL_ACCOUNT_BY_PLATFORM } from '../../lib/platforms';
 import { refreshTikTokToken } from '../../lib/tiktok-oauth';
 import { getR2Bucket } from '../../lib/storage/r2';
+import {
+  TikTokCreatorInfo,
+  TIKTOK_MAX_TITLE_LENGTH,
+  getTikTokTitleText,
+  isTikTokInboxDraftMode,
+  validateTikTokDirectPostCompliance,
+} from '../../lib/tiktok-compliance';
 
-export interface TikTokCreatorInfo {
-  creatorUsername?: string;
-  creatorNickname?: string;
-  creatorAvatarUrl?: string;
-  privacyLevelOptions?: string[];
-  commentDisabled?: boolean;
-  duetDisabled?: boolean;
-  stitchDisabled?: boolean;
-  maxVideoPostDurationSec?: number;
-}
+export type { TikTokCreatorInfo };
 
 /**
  * Calculates chunk_size and total_chunk_count according to TikTok Content Posting API specifications:
@@ -98,7 +96,7 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         maxImageSizeMb: 10,
         maxVideoSizeMb: 500,
         maxVideoDurationSeconds: 600,
-        captionMaxLength: 4000,
+        captionMaxLength: TIKTOK_MAX_TITLE_LENGTH,
       },
       notes:
         'Requires approved TikTok Developer app with video.publish & video.upload scopes. Supports Direct Post and Creator Inbox draft workflows.',
@@ -172,7 +170,7 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
     }
   }
 
-  async queryCreatorInfo(accessToken: string): Promise<TikTokCreatorInfo | null> {
+  async queryCreatorInfoDetailed(accessToken: string): Promise<TikTokCreatorInfo> {
     if (accessToken.startsWith('mock_') || process.env.MOCK_API_MODE === 'true') {
       return {
         creatorUsername: 'alexrivera_official',
@@ -182,6 +180,8 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         duetDisabled: false,
         stitchDisabled: false,
         maxVideoPostDurationSec: 600,
+        canPost: true,
+        fetchedAt: new Date().toISOString(),
       };
     }
 
@@ -195,27 +195,98 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         body: JSON.stringify({}),
       });
 
-      const data = await res.json();
-      if (!res.ok || data.error?.code !== 'ok') {
-        console.warn('[TikTok Creator Info Error]:', data.error);
-        return null;
+      const data = await res.json().catch(() => ({}));
+      const errCode = data?.error?.code;
+      const hasApiError = !res.ok || (errCode && errCode !== 'ok');
+
+      if (hasApiError) {
+        let rawMsg =
+          data?.error?.message ||
+          `TikTok creator info request failed (HTTP ${res.status})`;
+        rawMsg = String(rawMsg).replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]');
+        const normalizedCode = String(errCode || `HTTP_${res.status}`);
+        let userFriendlyError = rawMsg;
+
+        if (normalizedCode === 'spam_risk_too_many_posts') {
+          userFriendlyError = 'TikTok daily posting limit reached for this creator account. Please try again later.';
+        } else if (normalizedCode === 'spam_risk_user_banned_from_posting') {
+          userFriendlyError = 'This TikTok creator account is currently restricted from posting by TikTok.';
+        } else if (normalizedCode === 'reached_active_user_cap') {
+          userFriendlyError = 'TikTok app active user cap reached. Please try again later.';
+        } else if (res.status === 401 || normalizedCode === 'access_token_invalid') {
+          userFriendlyError = 'TikTok authorization expired or invalid. Please reconnect your TikTok account.';
+        }
+
+        console.warn('[TikTok Creator Info Error]:', normalizedCode, rawMsg);
+        return {
+          privacyLevelOptions: [],
+          commentDisabled: true,
+          duetDisabled: true,
+          stitchDisabled: true,
+          canPost: false,
+          errorCode: normalizedCode,
+          errorMessage: userFriendlyError,
+          fetchedAt: new Date().toISOString(),
+        };
       }
 
       const info = data.data || {};
+      const hasExplicitPrivacyList =
+        Array.isArray(info.privacy_level_options) ||
+        Array.isArray(info.privacy_levelOptions);
+      const privacyOptions = Array.isArray(info.privacy_level_options)
+        ? info.privacy_level_options
+        : Array.isArray(info.privacy_levelOptions)
+        ? info.privacy_levelOptions
+        : undefined;
+      const maxDuration =
+        typeof info.max_video_post_duration_sec === 'number'
+          ? info.max_video_post_duration_sec
+          : typeof info.maxVideoPostDurationSec === 'number'
+          ? info.maxVideoPostDurationSec
+          : 600;
+
+      const canPost = hasExplicitPrivacyList ? (privacyOptions?.length || 0) > 0 : true;
       return {
         creatorUsername: info.creator_username,
         creatorNickname: info.creator_nickname,
         creatorAvatarUrl: info.creator_avatar_url,
-        privacyLevelOptions: info.privacy_level_options || info.privacy_levelOptions || ['PUBLIC_TO_EVERYONE', 'SELF_ONLY'],
-        commentDisabled: info.comment_disabled,
-        duetDisabled: info.duet_disabled,
-        stitchDisabled: info.stitch_disabled,
-        maxVideoPostDurationSec: info.max_video_post_duration_sec || 600,
+        privacyLevelOptions: privacyOptions,
+        commentDisabled: Boolean(info.comment_disabled),
+        duetDisabled: Boolean(info.duet_disabled),
+        stitchDisabled: Boolean(info.stitch_disabled),
+        maxVideoPostDurationSec: maxDuration,
+        canPost,
+        ...(canPost
+          ? {}
+          : {
+              errorCode: 'TIKTOK_NO_PRIVACY_OPTIONS',
+              errorMessage: 'TikTok did not return any permitted privacy options for this creator account.',
+            }),
+        fetchedAt: new Date().toISOString(),
       };
-    } catch (e) {
-      console.error('[TikTok Creator Info Exception]:', e);
+    } catch (e: any) {
+      const safeErr = String(e?.message || 'Network error').replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]');
+      console.error('[TikTok Creator Info Exception]:', safeErr);
+      return {
+        privacyLevelOptions: [],
+        commentDisabled: true,
+        duetDisabled: true,
+        stitchDisabled: true,
+        canPost: false,
+        errorCode: 'TIKTOK_CREATOR_INFO_UNAVAILABLE',
+        errorMessage: `Unable to verify TikTok creator posting info: ${safeErr}`,
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  async queryCreatorInfo(accessToken: string): Promise<TikTokCreatorInfo | null> {
+    const detailed = await this.queryCreatorInfoDetailed(accessToken);
+    if (!detailed.canPost) {
       return null;
     }
+    return detailed;
   }
 
   async uploadMedia(mediaUrl: string, mediaType: string, accessToken: string): Promise<PlatformMediaUploadResult> {
@@ -272,13 +343,40 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         `[TikTok Direct Post] Initiating publish. Host: ${mediaHost}, Account: Real OAuth, ContentType: ${payload.contentType || 'POST'}`
       );
 
-      // 1. Query creator info
-      const creatorInfo = await this.queryCreatorInfo(payload.accessToken);
+      // 1. Query creator info & enforce TikTok Direct Post compliance BEFORE loading video binary
+      const isInboxDraft = isTikTokInboxDraftMode(payload.contentType, payload.metadata);
+      const creatorInfo = await this.queryCreatorInfoDetailed(payload.accessToken);
 
-      const isInboxDraft =
-        payload.contentType === 'INBOX_DRAFT' ||
-        payload.metadata?.postMode === 'INBOX' ||
-        payload.metadata?.publishMode === 'INBOX';
+      const complianceCheck = validateTikTokDirectPostCompliance({
+        contentType: payload.contentType,
+        visibility: payload.visibility,
+        caption: payload.caption,
+        hashtags: payload.hashtags,
+        metadata: payload.metadata,
+        mediaMimeType: payload.mediaType === 'IMAGE' ? 'image/jpeg' : 'video/mp4',
+        mediaDurationSeconds:
+          typeof payload.metadata?.mediaDurationSeconds === 'number'
+            ? payload.metadata.mediaDurationSeconds
+            : typeof payload.metadata?.duration === 'number'
+            ? payload.metadata.duration
+            : undefined,
+        creatorInfo,
+        requireConsent:
+          payload.metadata?.enforceDirectPostCompliance === true ||
+          payload.metadata?.tiktokConsentAccepted === false,
+        requirePrivacy: true,
+        requireCreatorCanPost: true,
+      });
+
+      if (!isInboxDraft && !complianceCheck.valid) {
+        console.warn(`[TikTok Direct Post Compliance Error] ${complianceCheck.errorCode}: ${complianceCheck.error}`);
+        return {
+          success: false,
+          status: 'FAILED',
+          errorCode: complianceCheck.errorCode || 'TIKTOK_COMPLIANCE_ERROR',
+          errorMessage: complianceCheck.error || 'TikTok Direct Post compliance validation failed.',
+        };
+      }
 
       // 2. Resolve video source & buffer (Cloudflare R2 Native Binding -> Local File -> Remote HTTP)
       let localFilePath: string | null = null;
@@ -384,42 +482,26 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
 
       console.log(`[TikTok Direct Post] Using FILE_UPLOAD transfer: video_size=${fileSize}, chunk_size=${chunkSize}, total_chunks=${totalChunkCount} for media host '${mediaHost}'`);
 
-      // Resolve requested privacy level
-      let requestedPrivacy = payload.visibility || 'PUBLIC_TO_EVERYONE';
-      if (requestedPrivacy === 'PUBLIC') requestedPrivacy = 'PUBLIC_TO_EVERYONE';
-      if (requestedPrivacy === 'PRIVATE') requestedPrivacy = 'SELF_ONLY';
-      if (requestedPrivacy === 'FRIENDS') requestedPrivacy = 'MUTUAL_FOLLOW_FRIENDS';
-
-      // Respect TikTok creator privacy options: Never silently change the requested privacy.
-      if (!isInboxDraft && creatorInfo?.privacyLevelOptions && creatorInfo.privacyLevelOptions.length > 0) {
-        if (!creatorInfo.privacyLevelOptions.includes(requestedPrivacy)) {
-          const allowedList = creatorInfo.privacyLevelOptions.join(', ');
-          const privacyErrorMsg =
-            `TikTok Privacy Validation: The selected privacy level '${payload.visibility}' is not permitted by TikTok for your creator account. ` +
-            `Permitted options: [${allowedList}]. If your app is in Sandbox / Development mode, please select 'Private (Self Only)' or 'Creator Inbox' in TikTok Settings.`;
-          console.warn(`[TikTok Direct Post Privacy Error] ${privacyErrorMsg}`);
-          return {
-            success: false,
-            errorCode: 'TIKTOK_PRIVACY_NOT_ALLOWED',
-            errorMessage: privacyErrorMsg,
-          };
-        }
-      }
-
-      const isSelfOnly = requestedPrivacy === 'SELF_ONLY';
-      const disableComment = isSelfOnly || !!creatorInfo?.commentDisabled || !(payload.metadata?.allowComments ?? true);
-      const disableDuet = isSelfOnly || !!creatorInfo?.duetDisabled || !(payload.metadata?.allowDuet ?? true);
-      const disableStitch = isSelfOnly || !!creatorInfo?.stitchDisabled || !(payload.metadata?.allowStitch ?? true);
+      const requestedPrivacy = complianceCheck.normalizedPrivacy;
+      const {
+        allowComments,
+        allowDuet,
+        allowStitch,
+        brandContentToggle,
+        brandOrganicToggle,
+      } = complianceCheck.normalizedMetadata;
 
       let requestBody: any = isInboxDraft
         ? { source_info: sourceInfo }
         : {
             post_info: {
-              title: `${payload.caption} ${payload.hashtags || ''}`.trim(),
+              title: getTikTokTitleText(payload.caption, payload.hashtags),
               privacy_level: requestedPrivacy,
-              disable_comment: disableComment,
-              disable_duet: disableDuet,
-              disable_stitch: disableStitch,
+              disable_comment: !allowComments,
+              disable_duet: !allowDuet,
+              disable_stitch: !allowStitch,
+              brand_content_toggle: brandContentToggle,
+              brand_organic_toggle: brandOrganicToggle,
             },
             source_info: sourceInfo,
           };
@@ -616,14 +698,23 @@ export class TikTokAdapter implements ISocialPlatformAdapter {
         ? 'Sent to TikTok Creator Inbox (Draft upload)'
         : `TikTok Status: ${pollStatus}`;
 
+      const creatorHandle = creatorInfo.creatorUsername
+        ? `@${creatorInfo.creatorUsername.replace(/^@/, '')}`
+        : null;
+
       return {
         success: true,
         status: finalStatus,
         statusMessage,
         externalPostId: publishId || undefined,
-        externalPostUrl: publicPostId
-          ? `https://www.tiktok.com/@creator/video/${publicPostId}`
-          : `https://www.tiktok.com/`,
+        externalPostUrl:
+          publicPostId && creatorHandle
+            ? `https://www.tiktok.com/${creatorHandle}/video/${publicPostId}`
+            : publicPostId
+            ? `https://www.tiktok.com/@creator/video/${publicPostId}`
+            : creatorHandle
+            ? `https://www.tiktok.com/${creatorHandle}`
+            : `https://www.tiktok.com/`,
         publishedAt: isPubliclyPublished ? new Date() : undefined,
       };
     } catch (error: any) {
