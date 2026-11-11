@@ -1608,6 +1608,75 @@ export default function CreatePostPage() {
     </div>
   );
 
+  const renderTikTokPolicyDeclaration = () => (
+    <>
+      {tiktokSettings.commercialDisclosureEnabled && tiktokSettings.brandContentToggle ? (
+        <>
+          By posting, you agree to TikTok&apos;s{' '}
+          <a
+            href={TIKTOK_POLICY_URLS.brandedContentPolicy}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[#F16A21] font-bold underline hover:text-[#D95610]"
+          >
+            Branded Content Policy
+          </a>{' '}
+          and{' '}
+          <a
+            href={TIKTOK_POLICY_URLS.musicUsageConfirmation}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[#F16A21] font-bold underline hover:text-[#D95610]"
+          >
+            Music Usage Confirmation
+          </a>
+          .
+        </>
+      ) : (
+        <>
+          By posting, you agree to TikTok&apos;s{' '}
+          <a
+            href={TIKTOK_POLICY_URLS.musicUsageConfirmation}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[#F16A21] font-bold underline hover:text-[#D95610]"
+          >
+            Music Usage Confirmation
+          </a>
+          .
+        </>
+      )}
+    </>
+  );
+
+  const renderTikTokModalSummary = () =>
+    isTikTokSelected ? (
+      <div className="mb-6 p-3.5 rounded-xl bg-orange-50/70 border border-orange-200 space-y-2 text-xs text-slate-700">
+        <div className="font-bold text-slate-900">TikTok Direct Post Summary</div>
+        {isTikTokDirectPost ? (
+          <>
+            <div>
+              Privacy:{' '}
+              <span className="font-semibold">
+                {getTikTokPrivacyLabel(normalizeTikTokPrivacy(tiktokSettings.visibility))}
+              </span>
+              {tiktokCommercialBadge && (
+                <>
+                  {' '}• Disclosure: <span className="font-semibold">{tiktokCommercialBadge}</span>
+                </>
+              )}
+            </div>
+            <div>{renderTikTokPolicyDeclaration()}</div>
+          </>
+        ) : (
+          <div>Content will be sent to your TikTok Creator Inbox as a draft.</div>
+        )}
+        <div className="text-orange-900 font-medium">
+          Note: Uploaded TikTok videos may take a few minutes to process before appearing on your profile.
+        </div>
+      </div>
+    ) : null;
+
   return (
     <AppLayout title={editPostId ? 'Edit Scheduled Post' : isDuplicating ? 'Duplicate Post' : 'Create & Schedule Post'}>
       <div className="max-w-[1440px] w-full mx-auto space-y-6">
@@ -2511,6 +2580,7 @@ export default function CreatePostPage() {
                               key={opt}
                               value={opt}
                               disabled={disableSelfOnlyForBranded}
+                              title={disableSelfOnlyForBranded ? 'Branded content visibility cannot be set to private.' : undefined}
                             >
                               {getTikTokPrivacyLabel(opt)}
                               {disableSelfOnlyForBranded ? ' (Unavailable for Branded Content)' : ''}
@@ -2732,46 +2802,11 @@ export default function CreatePostPage() {
                     </div>
                   )}
 
-                  {/* Point 4: Conditional Compliance Declaration & Explicit User Consent */}
+                  {/* Point 4 & 5: Conditional Compliance Declaration, Explicit Consent & Processing Notice */}
                   {tiktokSettings.contentType !== 'INBOX_DRAFT' && (
                     <div className="p-4 rounded-xl bg-orange-50/70 border border-orange-200 space-y-2.5">
                       <p className="text-xs text-slate-700 leading-relaxed font-medium">
-                        {disclosureOn && brandContent ? (
-                          <>
-                            By posting, you agree to TikTok&apos;s{' '}
-                            <a
-                              href={TIKTOK_POLICY_URLS.brandedContentPolicy}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[#F16A21] font-bold underline hover:text-[#D95610]"
-                            >
-                              Branded Content Policy
-                            </a>{' '}
-                            and{' '}
-                            <a
-                              href={TIKTOK_POLICY_URLS.musicUsageConfirmation}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[#F16A21] font-bold underline hover:text-[#D95610]"
-                            >
-                              Music Usage Confirmation
-                            </a>
-                            .
-                          </>
-                        ) : (
-                          <>
-                            By posting, you agree to TikTok&apos;s{' '}
-                            <a
-                              href={TIKTOK_POLICY_URLS.musicUsageConfirmation}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[#F16A21] font-bold underline hover:text-[#D95610]"
-                            >
-                              Music Usage Confirmation
-                            </a>
-                            .
-                          </>
-                        )}
+                        {renderTikTokPolicyDeclaration()}
                       </p>
 
                       <label className="flex items-start gap-2.5 cursor-pointer">
@@ -2787,6 +2822,10 @@ export default function CreatePostPage() {
                           I confirm these TikTok post settings and consent to PostNexa publishing this video directly to my TikTok account.
                         </span>
                       </label>
+
+                      <p className="text-[11px] text-orange-900 font-medium leading-relaxed">
+                        Note: After publishing, uploaded videos may take a few minutes to process before appearing on your TikTok profile.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -3232,24 +3271,58 @@ export default function CreatePostPage() {
             <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 min-h-[460px] flex flex-col justify-between shadow-inner">
               <div>
                 {/* Simulated Platform Header */}
-                <div className="flex items-center justify-between pb-3.5 border-b border-slate-200 mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-[#F16A21] to-amber-500 flex items-center justify-center text-white text-sm font-bold shrink-0">
-                      {(selectedAccounts.find(a => a.platform === previewPlatform)?.name?.[0] || accounts.find(a => a.platform === previewPlatform)?.name?.[0] || 'Y').toUpperCase()}
-                    </div>
-                    <div>
-                      <p className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                        <span>{selectedAccounts.find(a => a.platform === previewPlatform)?.name || accounts.find(a => a.platform === previewPlatform)?.name || 'Your Channel'}</span>
-                        <PlatformIcon platform={previewPlatform} size={14} className="w-3.5 h-3.5 rounded" />
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        {selectedAccounts.find(a => a.platform === previewPlatform)?.username || accounts.find(a => a.platform === previewPlatform)?.username || '@yourchannel'} • Just now
-                      </p>
-                    </div>
-                  </div>
+                {(() => {
+                  const previewAcc =
+                    selectedAccounts.find((a) => a.platform === previewPlatform) ||
+                    accounts.find((a) => a.platform === previewPlatform);
+                  const previewAvatarUrl =
+                    previewPlatform === 'TIKTOK'
+                      ? tiktokCreatorInfo?.creatorAvatarUrl || previewAcc?.profileImageUrl
+                      : previewAcc?.profileImageUrl;
+                  const previewDisplayName =
+                    (previewPlatform === 'TIKTOK'
+                      ? tiktokCreatorInfo?.creatorNickname || previewAcc?.name
+                      : previewAcc?.name) || 'Your Channel';
+                  const previewRawHandle =
+                    (previewPlatform === 'TIKTOK'
+                      ? tiktokCreatorInfo?.creatorUsername || previewAcc?.username
+                      : previewAcc?.username) || '';
+                  const previewHandle = previewRawHandle
+                    ? previewRawHandle.startsWith('@')
+                      ? previewRawHandle
+                      : `@${previewRawHandle}`
+                    : '@yourchannel';
 
-                  <span className="text-slate-400 font-bold text-sm">•••</span>
-                </div>
+                  return (
+                    <div className="flex items-center justify-between pb-3.5 border-b border-slate-200 mb-4">
+                      <div className="flex items-center gap-3">
+                        {previewAvatarUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={previewAvatarUrl}
+                            alt={previewDisplayName}
+                            className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-[#F16A21] to-amber-500 flex items-center justify-center text-white text-sm font-bold shrink-0">
+                            {previewDisplayName[0].toUpperCase()}
+                          </div>
+                        )}
+                        <div>
+                          <p className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                            <span>{previewDisplayName}</span>
+                            <PlatformIcon platform={previewPlatform} size={14} className="w-3.5 h-3.5 rounded" />
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            {previewHandle} • Just now
+                          </p>
+                        </div>
+                      </div>
+
+                      <span className="text-slate-400 font-bold text-sm">•••</span>
+                    </div>
+                  );
+                })()}
 
                 {/* YouTube Video Title if applicable */}
                 {previewPlatform === 'YOUTUBE' && (
@@ -3381,36 +3454,7 @@ export default function CreatePostPage() {
               ))}
             </div>
 
-            {isTikTokSelected && (
-              <div className="mb-6 p-3.5 rounded-xl bg-orange-50/70 border border-orange-200 space-y-2 text-xs text-slate-700">
-                <div className="font-bold text-slate-900">TikTok Direct Post Summary</div>
-                {isTikTokDirectPost ? (
-                  <>
-                    <div>
-                      Privacy:{' '}
-                      <span className="font-semibold">
-                        {getTikTokPrivacyLabel(normalizeTikTokPrivacy(tiktokSettings.visibility))}
-                      </span>
-                      {tiktokCommercialBadge && (
-                        <>
-                          {' '}• Disclosure: <span className="font-semibold">{tiktokCommercialBadge}</span>
-                        </>
-                      )}
-                    </div>
-                    <div>
-                      {tiktokSettings.commercialDisclosureEnabled && tiktokSettings.brandContentToggle
-                        ? 'By posting, you agree to TikTok\u2019s Branded Content Policy and Music Usage Confirmation.'
-                        : 'By posting, you agree to TikTok\u2019s Music Usage Confirmation.'}
-                    </div>
-                  </>
-                ) : (
-                  <div>Content will be sent to your TikTok Creator Inbox as a draft.</div>
-                )}
-                <div className="text-orange-900 font-medium">
-                  Note: Uploaded TikTok videos may take a few minutes to process before appearing on your profile.
-                </div>
-              </div>
-            )}
+            {renderTikTokModalSummary()}
 
             <div className="flex items-center justify-end gap-3.5">
               <button
@@ -3572,6 +3616,8 @@ export default function CreatePostPage() {
                     </div>
                   </div>
                 </div>
+
+                {renderTikTokModalSummary()}
 
                 <div className="flex items-center justify-end gap-3.5">
                   <button
