@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { PlatformIcon } from '@/components/ui/PlatformIcons';
+import { AiVideoCaptionModal, AiVideoCaptionResultPayload } from '@/components/ai/AiVideoCaptionModal';
 import {
   Upload,
   Layers,
@@ -67,6 +68,8 @@ export default function BulkUploadPage() {
 
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
+  const [isAiVideoModalOpen, setIsAiVideoModalOpen] = useState(false);
+  const [selectedVideoItem, setSelectedVideoItem] = useState<BulkItem | null>(null);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
 
   const [items, setItems] = useState<BulkItem[]>([]);
@@ -1092,9 +1095,21 @@ export default function BulkUploadPage() {
           {/* Right: Master Caption & Multi-Dropzone (2 Cols) */}
           <div className="lg:col-span-2 space-y-6">
             <div className="bg-white border border-slate-200/90 rounded-3xl p-6 md:p-8 shadow-xs">
-              <h3 className="text-sm md:text-base font-bold text-slate-900 uppercase tracking-wider mb-3">
-                Bulk Master Caption
-              </h3>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                <h3 className="text-sm md:text-base font-bold text-slate-900 uppercase tracking-wider">
+                  Bulk Master Caption
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setIsAiVideoModalOpen(true)}
+                  disabled={items.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#F16A21] to-[#FF8C4B] hover:from-[#E05910] hover:to-[#F16A21] text-white text-xs font-bold shadow-xs hover:shadow-md transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  title="Generate unique AI captions for every uploaded video independently"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-white" />
+                  <span>Generate AI Captions for All Videos</span>
+                </button>
+              </div>
               <textarea
                 rows={4}
                 value={bulkMasterCaption}
@@ -1439,6 +1454,23 @@ export default function BulkUploadPage() {
                         )}
                       </div>
 
+                      <div className="flex items-center justify-between gap-2 mt-2">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Caption</span>
+                        {item.mimeType.startsWith('video') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedVideoItem(item);
+                              setIsAiVideoModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-[#F16A21] hover:text-[#D95610] cursor-pointer"
+                            title="Generate/edit AI caption for this video"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>AI Caption</span>
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="text"
                         value={item.caption}
@@ -1498,6 +1530,58 @@ export default function BulkUploadPage() {
           )}
         </div>
       </div>
+      <AiVideoCaptionModal
+        isOpen={isAiVideoModalOpen}
+        onClose={() => { setIsAiVideoModalOpen(false); setSelectedVideoItem(null); }}
+        initialPlatform={accounts.length > 0 && accounts[0]?.platform ? accounts[0].platform : 'INSTAGRAM'}
+        initialVideos={(selectedVideoItem ? [selectedVideoItem] : items).map((i) => ({
+          id: i.id,
+          file: i.file,
+          mediaAssetId: i.mediaAssetId,
+          videoUrl: i.url,
+          name: i.name,
+          size: i.size,
+          mimeType: i.mimeType,
+          thumbnailUrl: i.thumbnailUrl,
+        }))}
+        onApplyToItem={({ item, content: aiResult }) => {
+          setItems((prev) => {
+            const combined = `${aiResult.caption}\n\n${aiResult.hashtags.join(' ')}`.trim();
+            const updated = prev.map((i) => (i.id === item.id ? { ...i, caption: combined } : i));
+            itemsRef.current = updated;
+            const target = updated.find((i) => i.id === item.id);
+            if (target) updateBulkItemInStorage(target);
+            return updated;
+          });
+        }}
+        onApplyToAll={(results: AiVideoCaptionResultPayload[]) => {
+          setItems((prev) => {
+            const resultMap = new Map(results.map((r) => [r.item.id, r.content]));
+            const updated = prev.map((item) => {
+              const matched = resultMap.get(item.id);
+              if (matched) {
+                const combined = `${matched.caption}\n\n${matched.hashtags.join(' ')}`.trim();
+                return {
+                  ...item,
+                  caption: combined,
+                };
+              }
+              return item;
+            });
+            itemsRef.current = updated;
+            saveBulkItemsToStorage(updated, {
+              batchId,
+              bulkMasterCaption,
+              startDate,
+              postsPerDay,
+              timezone,
+              scheduleGenerated,
+              selectedAccountIds,
+            });
+            return updated;
+          });
+        }}
+      />
     </AppLayout>
   );
 }

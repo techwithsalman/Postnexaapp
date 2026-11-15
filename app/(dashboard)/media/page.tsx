@@ -4,6 +4,8 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AppLayout } from '@/components/layout/AppLayout';
+import { AiVideoCaptionModal } from '@/components/ai/AiVideoCaptionModal';
+import { Sparkles } from 'lucide-react';
 import {
   FileImage,
   Upload,
@@ -48,6 +50,8 @@ export default function MediaLibraryPage() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [stats, setStats] = useState({ totalAssets: 0, totalBytes: 0 });
+  const [selectedVideoForAi, setSelectedVideoForAi] = useState<MediaAssetItem | null>(null);
+  const [isAiVideoModalOpen, setIsAiVideoModalOpen] = useState(false);
 
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
@@ -307,6 +311,17 @@ export default function MediaLibraryPage() {
                       >
                         <PlusCircle className="w-3.5 h-3.5" /> Create Post
                       </button>
+                      {isVideo && (
+                        <button
+                          onClick={() => {
+                            setSelectedVideoForAi(item);
+                            setIsAiVideoModalOpen(true);
+                          }}
+                          className="w-full px-2 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold flex items-center justify-center gap-1 transition-colors shadow-2xs"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" /> AI Captions
+                        </button>
+                      )}
 
                       <button
                         onClick={() => router.push(`/studio`)}
@@ -376,6 +391,29 @@ export default function MediaLibraryPage() {
           </div>
         )}
       </div>
+      <AiVideoCaptionModal
+        isOpen={isAiVideoModalOpen}
+        onClose={() => {
+          setIsAiVideoModalOpen(false);
+          setSelectedVideoForAi(null);
+        }}
+        initialPlatform="INSTAGRAM"
+        initialVideos={
+          selectedVideoForAi
+            ? [
+                {
+                  id: selectedVideoForAi.id,
+                  mediaAssetId: selectedVideoForAi.id,
+                  videoUrl: selectedVideoForAi.displayUrl || selectedVideoForAi.url,
+                  name: selectedVideoForAi.originalName,
+                  size: selectedVideoForAi.size,
+                  mimeType: selectedVideoForAi.mimeType,
+                  thumbnailUrl: selectedVideoForAi.thumbnailUrl || undefined,
+                },
+              ]
+            : []
+        }
+      />
     </AppLayout>
   );
 }

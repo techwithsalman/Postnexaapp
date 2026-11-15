@@ -46,6 +46,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { AiCaptionModal, AiInsertPayload } from '@/components/ai/AiCaptionModal';
+import { AiVideoCaptionModal } from '@/components/ai/AiVideoCaptionModal';
 
 interface SocialAccount {
   id: string;
@@ -87,6 +88,7 @@ interface MediaFileState {
   size: number;
   mimeType: string;
   duration?: number | null;
+  file?: File;
 }
 
 interface ComposerDraftState {
@@ -308,6 +310,7 @@ export default function CreatePostPage() {
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [scheduleStep, setScheduleStep] = useState<'FORM' | 'CONFIRM'>('FORM');
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
+  const [isAiVideoModalOpen, setIsAiVideoModalOpen] = useState(false);
   const [aiModalPlatform, setAiModalPlatform] = useState<string>('INSTAGRAM');
   const [aiModalTarget, setAiModalTarget] = useState<'master' | string>('master');
 
@@ -1207,6 +1210,7 @@ export default function CreatePostPage() {
           name: data.media.originalName || data.media.filename || file.name,
           size: data.media.size || file.size,
           duration: data.media.duration ?? extractedDurationSeconds,
+          file,
         });
         setErrorMessage('');
         setErrorSource('');
@@ -2091,6 +2095,24 @@ export default function CreatePostPage() {
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
+                  {mediaFile.mimeType.startsWith('video/') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const primaryPlat =
+                          selectedAccounts.length > 0 && selectedAccounts[0]?.platform
+                            ? selectedAccounts[0].platform
+                            : 'INSTAGRAM';
+                        setAiModalPlatform(primaryPlat);
+                        setIsAiVideoModalOpen(true);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#F16A21] to-[#FF8C4B] hover:from-[#E05910] hover:to-[#F16A21] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                      title="Generate AI Video Captions"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Generate AI Captions</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => fileInputRef.current?.click()}
                     className="p-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 text-sm font-semibold border border-slate-200 transition-colors shadow-xs"
@@ -2136,16 +2158,29 @@ export default function CreatePostPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    setAiModalTarget('master');
                     const primaryPlat =
-                      selectedAccountIds.length > 0
+                      activeTab !== 'ALL'
+                        ? activeTab
+                        : selectedAccountIds.length > 0
                         ? accounts.find((a) => selectedAccountIds.includes(a.id))?.platform || 'INSTAGRAM'
                         : 'INSTAGRAM';
                     setAiModalPlatform(primaryPlat);
-                    setIsAiModalOpen(true);
+
+                    if (mediaFile && mediaFile.mimeType.startsWith('video/')) {
+                      // Video-aware AI caption generation: analyzes actual video
+                      setIsAiVideoModalOpen(true);
+                    } else {
+                      // Text-only post: preserves standard AI caption modal
+                      setAiModalTarget('master');
+                      setIsAiModalOpen(true);
+                    }
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 text-[#F16A21] border border-orange-200/90 text-xs font-bold shadow-2xs hover:shadow-xs transition-all cursor-pointer"
-                  title="Generate captions and hashtags with AI"
+                  title={
+                    mediaFile && mediaFile.mimeType.startsWith('video/')
+                      ? 'Generate video-aware AI caption based on video frames and content'
+                      : 'Generate captions and hashtags with AI'
+                  }
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[#F16A21]" />
                   <span>Generate with AI</span>
@@ -3688,6 +3723,52 @@ export default function CreatePostPage() {
             : platformSettings[aiModalTarget]?.caption || ''
         }
         onInsert={handleAiInsert}
+      />
+      {/* AI VIDEO CAPTION GENERATOR MODAL */}
+      <AiVideoCaptionModal
+        isOpen={isAiVideoModalOpen}
+        onClose={() => setIsAiVideoModalOpen(false)}
+        initialPlatform={activeTab !== 'ALL' ? activeTab : (selectedAccounts[0]?.platform || 'INSTAGRAM')}
+        initialVideos={
+          mediaFile && mediaFile.mimeType.startsWith('video/')
+            ? [
+                {
+                  id: mediaFile.id,
+                  videoUrl: mediaFile.url,
+                  name: mediaFile.name,
+                  size: mediaFile.size,
+                  mimeType: mediaFile.mimeType,
+                  thumbnailUrl: mediaFile.thumbnailUrl,
+                  file: mediaFile.file,
+                },
+              ]
+            : []
+        }
+        onApplyToItem={({ content: aiResult }) => {
+          if (aiResult.title) {
+            setPlatformSettings((prev) => ({
+              ...prev,
+              YOUTUBE: {
+                ...prev.YOUTUBE,
+                youtubeTitle: aiResult.title,
+                youtubeTitleManualOverride: true,
+              },
+            }));
+          }
+          const fullCaption = `${aiResult.caption}\n\n${aiResult.hashtags.join(' ')}`.trim();
+          handleMasterCaptionChange(fullCaption);
+          if (aiResult.platform && platformSettings[aiResult.platform]) {
+            setPlatformSettings((prev) => ({
+              ...prev,
+              [aiResult.platform]: {
+                ...prev[aiResult.platform],
+                caption: aiResult.caption,
+                hashtags: aiResult.hashtags.join(' '),
+                youtubeTitle: aiResult.title || prev[aiResult.platform]?.youtubeTitle,
+              },
+            }));
+          }
+        }}
       />
     </div>
     </AppLayout>

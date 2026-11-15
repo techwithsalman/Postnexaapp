@@ -11,6 +11,11 @@ export interface ProviderConfig {
   model: string;
 }
 
+export interface GeminiMultimodalInlinePart {
+  base64: string;
+  mimeType?: string;
+}
+
 export function resolveAiProvider(): ProviderConfig {
   const explicitProvider = getEnv('AI_PROVIDER', '').toLowerCase();
 
@@ -71,21 +76,40 @@ export async function callGeminiApi(
     signal?: AbortSignal;
     /** Override max output tokens (default: 2048) */
     maxOutputTokens?: number;
+    /** Multimodal image / video frame inline parts */
+    inlineParts?: GeminiMultimodalInlinePart[];
+    /** Custom temperature override (default: 0.7) */
+    temperature?: number;
   }
 ): Promise<string> {
   // Use secure authentication header (x-goog-api-key) rather than URL query parameters to avoid logging secrets
   const cleanModel = model.replace(/^models\//, '').trim();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
 
+  const parts: any[] = [{ text: userPrompt }];
+
+  if (options?.inlineParts && Array.isArray(options.inlineParts)) {
+    for (const part of options.inlineParts) {
+      if (part.base64 && part.base64.trim().length > 0) {
+        parts.push({
+          inline_data: {
+            mime_type: part.mimeType || 'image/jpeg',
+            data: part.base64.trim(),
+          },
+        });
+      }
+    }
+  }
+
   const payload: any = {
     contents: [
       {
         role: 'user',
-        parts: [{ text: userPrompt }],
+        parts,
       },
     ],
     generationConfig: {
-      temperature: 0.7,
+      temperature: options?.temperature ?? 0.7,
       topP: 0.95,
       maxOutputTokens: options?.maxOutputTokens ?? 2048,
       responseMimeType: 'application/json',
@@ -110,7 +134,7 @@ export async function callGeminiApi(
     // AbortError is thrown when AbortController.abort() fires (e.g. our 25s timeout)
     if (err?.name === 'AbortError' || options?.signal?.aborted) {
       throw new AiServiceError(
-        'Gemini API timed out. The design request took too long. Try a shorter or simpler prompt.',
+        'Gemini API timed out. The request took too long. Try a shorter or simpler prompt.',
         'GEMINI_TIMEOUT',
         504
       );
@@ -179,9 +203,9 @@ export async function callGeminiApi(
     );
   }
 
-  const parts = data?.candidates?.[0]?.content?.parts || [];
+  const responseParts = data?.candidates?.[0]?.content?.parts || [];
   // Ensure we extract the actual output text and skip reasoning/thought parts (where thought: true)
-  const answerPart = parts.find((p: any) => !p.thought && typeof p.text === 'string') || parts[0];
+  const answerPart = responseParts.find((p: any) => !p.thought && typeof p.text === 'string') || responseParts[0];
   const candidateText = answerPart?.text;
   if (!candidateText) {
     throw new AiServiceError('Gemini returned an empty response candidate.', 'GEMINI_EMPTY_RESPONSE', 502);
@@ -194,18 +218,41 @@ export async function callOpenAiApi(
   systemPrompt: string,
   userPrompt: string,
   apiKey: string,
-  model: string
+  model: string,
+  options?: {
+    signal?: AbortSignal;
+    inlineParts?: GeminiMultimodalInlinePart[];
+    temperature?: number;
+  }
 ): Promise<string> {
   const url = 'https://api.openai.com/v1/chat/completions';
 
+  let userContent: any;
+  if (options?.inlineParts && options.inlineParts.length > 0) {
+    userContent = [{ type: 'text', text: userPrompt }];
+    for (const part of options.inlineParts) {
+      if (part.base64 && part.base64.trim().length > 0) {
+        userContent.push({
+          type: 'image_url',
+          image_url: {
+            url: `data:${part.mimeType || 'image/jpeg'};base64,${part.base64.trim()}`,
+            detail: 'low',
+          },
+        });
+      }
+    }
+  } else {
+    userContent = userPrompt;
+  }
+
   const payload = {
-    model,
+    model: model || 'gpt-4o-mini',
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
+      { role: 'user', content: userContent },
     ],
     response_format: { type: 'json_object' },
-    temperature: 0.7,
+    temperature: options?.temperature ?? 0.7,
   };
 
   const res = await fetch(url, {
@@ -215,6 +262,16 @@ export async function callOpenAiApi(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(payload),
+    signal: options?.signal,
+  }).catch((err: any) => {
+    if (err?.name === 'AbortError' || options?.signal?.aborted) {
+      throw new AiServiceError(
+        'OpenAI API timed out.',
+        'OPENAI_TIMEOUT',
+        504
+      );
+    }
+    throw err;
   });
 
   const data = await res.json().catch(() => ({}));
