@@ -2,6 +2,8 @@ import { redirect } from 'next/navigation';
 import { getCurrentUser } from '@/lib/auth';
 import { SuperAdminShell } from '@/components/layout/SuperAdminShell';
 
+export const dynamic = 'force-dynamic';
+
 export default async function SuperAdminLayout({
   children,
 }: {
