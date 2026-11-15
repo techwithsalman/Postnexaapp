@@ -84,12 +84,29 @@ function evaluatePublishingGuard(params: {
   const isYouTube = params.platform === 'YOUTUBE';
   const isYouTubeLiveEnabled = getEnv('ALLOW_YOUTUBE_LIVE_PUBLISH') === 'true';
   const authorizedYtChannelId = getEnv('YOUTUBE_LIVE_CHANNEL_ID').trim();
+  const reviewerYtChannelId = getEnv('YOUTUBE_REVIEWER_CHANNEL_ID').trim();
+  const reviewerWorkspaceId = getEnv('YOUTUBE_REVIEWER_WORKSPACE_ID').trim();
+  const reviewerUserEmail = getEnv('YOUTUBE_REVIEWER_EMAIL').trim().toLowerCase();
+
+  const isAuthorizedChannel =
+    (Boolean(authorizedYtChannelId) && params.socialAccount.platformAccountId === authorizedYtChannelId) ||
+    (Boolean(reviewerYtChannelId) && params.socialAccount.platformAccountId === reviewerYtChannelId);
+
+  const isAuthorizedReviewerWorkspace =
+    Boolean(reviewerWorkspaceId) && params.post.workspaceId === reviewerWorkspaceId;
+
+  const isAuthorizedReviewerUser =
+    Boolean(reviewerUserEmail) &&
+    (((params.post as any).user?.email?.toLowerCase?.() === reviewerUserEmail) ||
+     ((params.post as any).userEmail?.toLowerCase?.() === reviewerUserEmail));
+
+  const isAuthorizedYouTubeLiveTarget =
+    isAuthorizedChannel || isAuthorizedReviewerWorkspace || isAuthorizedReviewerUser;
 
   const isAuthorizedYouTubeLiveAccount =
     isYouTubeLiveEnabled &&
     isYouTube &&
-    Boolean(authorizedYtChannelId) &&
-    params.socialAccount.platformAccountId === authorizedYtChannelId &&
+    isAuthorizedYouTubeLiveTarget &&
     Boolean(params.socialAccount.workspaceId) &&
     params.post.workspaceId === params.socialAccount.workspaceId &&
     params.socialAccountId === params.socialAccount.id &&
@@ -365,6 +382,10 @@ async function runTestSuite() {
   assert.strictEqual(reqs.mediaRequirements.maxVideoSizeMb, 2048);
   assert.ok(reqs.requiredScopes.includes('https://www.googleapis.com/auth/youtube.upload'));
   assert.ok(reqs.requiredScopes.includes('https://www.googleapis.com/auth/youtube.readonly'));
+  assert.strictEqual(reqs.requiredScopes.length, 2, 'Must request exactly 2 scopes for YouTube OAuth');
+
+  assert.strictEqual(reqs.requiredScopes.includes('https://www.googleapis.com/auth/userinfo.profile'), false, 'userinfo.profile must not be requested');
+
   console.log('✔ Test 14: YouTube Adapter specifications and scopes correctly verified.');
 
   console.log('\n[SECTION 3] Testing UI Status Banner & History Display Mapping...\n');
@@ -382,12 +403,102 @@ async function runTestSuite() {
   assert.strictEqual(pubBanner.title, 'Publishing Completed', 'PUBLISHED title must be "Publishing Completed"');
   console.log('✔ Test 16: Real PUBLISHED post maps to "Publishing Completed" with emerald banner.');
 
+  console.log('\n[SECTION 4] Testing Reviewer YouTube Publishing Workflow Isolation...\n');
+
+  // Test 17: Reviewer Channel ID match allows live publishing
+  process.env.ALLOW_YOUTUBE_LIVE_PUBLISH = 'true';
+  process.env.YOUTUBE_LIVE_CHANNEL_ID = authorizedChannelId;
+  process.env.YOUTUBE_REVIEWER_CHANNEL_ID = 'UC_REVIEWER_TEST_CHANNEL_999';
+  const reviewerChannelEval = evaluatePublishingGuard({
+    platform: 'YOUTUBE',
+    post: { workspaceId: 'ws_reviewer', userId: 'user_reviewer' },
+    socialAccount: {
+      id: 'acc_reviewer_yt',
+      workspaceId: 'ws_reviewer',
+      platformAccountId: 'UC_REVIEWER_TEST_CHANNEL_999',
+      status: 'CONNECTED',
+      isMock: false,
+      token: { accessToken: 'ya29.valid_reviewer_token' },
+    },
+    socialAccountId: 'acc_reviewer_yt',
+  });
+  assert.strictEqual(reviewerChannelEval.isAuthorizedYouTubeLiveAccount, true, 'Reviewer channel ID match must be authorized');
+  assert.strictEqual(reviewerChannelEval.shouldSimulate, false, 'Reviewer channel ID match must NOT be simulated');
+  console.log('✔ Test 17: Reviewer channel match (YOUTUBE_REVIEWER_CHANNEL_ID) is authorized for live publishing.');
+
+  // Test 18: Reviewer Workspace ID match allows live publishing for any channel connected in reviewer workspace
+  process.env.YOUTUBE_REVIEWER_WORKSPACE_ID = 'ws_google_review_sandbox';
+  const reviewerWorkspaceEval = evaluatePublishingGuard({
+    platform: 'YOUTUBE',
+    post: { workspaceId: 'ws_google_review_sandbox', userId: 'user_reviewer_sb' },
+    socialAccount: {
+      id: 'acc_sb_yt',
+      workspaceId: 'ws_google_review_sandbox',
+      platformAccountId: 'UC_ANY_CHANNEL_CONNECTED_BY_REVIEWER',
+      status: 'CONNECTED',
+      isMock: false,
+      token: { accessToken: 'ya29.valid_sandbox_token' },
+    },
+    socialAccountId: 'acc_sb_yt',
+  });
+  assert.strictEqual(reviewerWorkspaceEval.isAuthorizedYouTubeLiveAccount, true, 'Reviewer workspace ID match must be authorized');
+  assert.strictEqual(reviewerWorkspaceEval.shouldSimulate, false, 'Reviewer workspace match must NOT be simulated');
+  console.log('✔ Test 18: Reviewer workspace match (YOUTUBE_REVIEWER_WORKSPACE_ID) is authorized for live publishing.');
+
+  // Test 19: Reviewer User Email match allows live publishing
+  process.env.YOUTUBE_REVIEWER_EMAIL = 'google-reviewer@postnexa.world';
+  const reviewerEmailEval = evaluatePublishingGuard({
+    platform: 'YOUTUBE',
+    post: {
+      workspaceId: 'ws_reviewer_user',
+      userId: 'user_reviewer_email',
+      user: { email: 'google-reviewer@postnexa.world' },
+    } as any,
+    socialAccount: {
+      id: 'acc_email_yt',
+      workspaceId: 'ws_reviewer_user',
+      platformAccountId: 'UC_EMAIL_REVIEWER_CHANNEL',
+      status: 'CONNECTED',
+      isMock: false,
+      token: { accessToken: 'ya29.valid_email_token' },
+    },
+    socialAccountId: 'acc_email_yt',
+  });
+  assert.strictEqual(reviewerEmailEval.isAuthorizedYouTubeLiveAccount, true, 'Reviewer user email match must be authorized');
+  assert.strictEqual(reviewerEmailEval.shouldSimulate, false, 'Reviewer user email match must NOT be simulated');
+  console.log('✔ Test 19: Reviewer user email match (YOUTUBE_REVIEWER_EMAIL) is authorized for live publishing.');
+
+  // Test 20: Standard customer workspace remains 100% simulated even when reviewer variables are active
+  const standardCustomerEval = evaluatePublishingGuard({
+    platform: 'YOUTUBE',
+    post: {
+      workspaceId: 'ws_customer_workspace',
+      userId: 'user_customer_99',
+      user: { email: 'customer@external.com' },
+    } as any,
+    socialAccount: {
+      id: 'acc_cust_yt',
+      workspaceId: 'ws_customer_workspace',
+      platformAccountId: 'UC_CUSTOMER_PERSONAL_CHANNEL',
+      status: 'CONNECTED',
+      isMock: false,
+      token: { accessToken: 'ya29.valid_customer_token' },
+    },
+    socialAccountId: 'acc_cust_yt',
+  });
+  assert.strictEqual(standardCustomerEval.isAuthorizedYouTubeLiveAccount, false, 'Standard customer channel must NOT be authorized');
+  assert.strictEqual(standardCustomerEval.shouldSimulate, true, 'Standard customer channel must be safely simulated');
+  console.log('✔ Test 20: Standard customer workspace remains 100% intercepted and simulated under reviewer mode.');
+
   // Reset environment safely
   process.env.ALLOW_YOUTUBE_LIVE_PUBLISH = 'false';
   process.env.YOUTUBE_LIVE_CHANNEL_ID = '';
+  process.env.YOUTUBE_REVIEWER_CHANNEL_ID = '';
+  process.env.YOUTUBE_REVIEWER_WORKSPACE_ID = '';
+  process.env.YOUTUBE_REVIEWER_EMAIL = '';
 
   console.log('\n================================================================');
-  console.log('   ALL 16 YOUTUBE PUBLISHING GUARD TESTS PASSED (16/16)!       ');
+  console.log('   ALL 20 YOUTUBE PUBLISHING GUARD TESTS PASSED (20/20)!       ');
   console.log('================================================================\n');
 }
 

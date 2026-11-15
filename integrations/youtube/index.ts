@@ -201,7 +201,6 @@ export class YouTubeAdapter implements ISocialPlatformAdapter {
       requiredScopes: [
         'https://www.googleapis.com/auth/youtube.upload',
         'https://www.googleapis.com/auth/youtube.readonly',
-        'https://www.googleapis.com/auth/userinfo.profile',
       ],
       requiredCredentials: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'],
       mediaRequirements: {

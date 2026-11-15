@@ -462,6 +462,13 @@ export class PublishingEngine {
       where: { id: contentPostId },
       include: {
         mediaAsset: true,
+        user: {
+          select: {
+            id: true,
+            email: true,
+            systemRole: true,
+          },
+        },
         platformPosts: {
           include: {
             socialAccount: {
@@ -938,12 +945,30 @@ export class PublishingEngine {
         const isYouTube = pPost.platform === 'YOUTUBE';
         const isYouTubeLiveEnabled = getEnv('ALLOW_YOUTUBE_LIVE_PUBLISH') === 'true';
         const authorizedYtChannelId = getEnv('YOUTUBE_LIVE_CHANNEL_ID').trim();
+        const reviewerYtChannelId = getEnv('YOUTUBE_REVIEWER_CHANNEL_ID').trim();
+        const reviewerWorkspaceId = getEnv('YOUTUBE_REVIEWER_WORKSPACE_ID').trim();
+        const reviewerUserEmail = getEnv('YOUTUBE_REVIEWER_EMAIL').trim().toLowerCase();
+
+        // Check if this post / account matches the primary authorized live channel OR designated reviewer channel / workspace / email
+        const isAuthorizedChannel =
+          (Boolean(authorizedYtChannelId) && pPost.socialAccount.platformAccountId === authorizedYtChannelId) ||
+          (Boolean(reviewerYtChannelId) && pPost.socialAccount.platformAccountId === reviewerYtChannelId);
+
+        const isAuthorizedReviewerWorkspace =
+          Boolean(reviewerWorkspaceId) && post.workspaceId === reviewerWorkspaceId;
+
+        const isAuthorizedReviewerUser =
+          Boolean(reviewerUserEmail) &&
+          ((post as any).user?.email?.toLowerCase?.() === reviewerUserEmail ||
+           (post as any).userEmail?.toLowerCase?.() === reviewerUserEmail);
+
+        const isAuthorizedYouTubeLiveTarget =
+          isAuthorizedChannel || isAuthorizedReviewerWorkspace || isAuthorizedReviewerUser;
 
         const isAuthorizedYouTubeLiveAccount =
           isYouTubeLiveEnabled &&
           isYouTube &&
-          Boolean(authorizedYtChannelId) &&
-          pPost.socialAccount.platformAccountId === authorizedYtChannelId &&
+          isAuthorizedYouTubeLiveTarget &&
           Boolean(pPost.socialAccount.workspaceId) &&
           post.workspaceId === pPost.socialAccount.workspaceId &&
           pPost.socialAccountId === pPost.socialAccount.id &&
@@ -955,11 +980,11 @@ export class PublishingEngine {
         if (isYouTube) {
           if (isAuthorizedYouTubeLiveAccount) {
             console.log(
-              `[PUBLISHING GUARD] YouTube live publishing AUTHORIZED for channel ${authorizedYtChannelId} (Workspace: ${post.workspaceId}, User: ${post.userId}).`
+              `[PUBLISHING GUARD] YouTube live publishing AUTHORIZED for channel ${pPost.socialAccount.platformAccountId} (Workspace: ${post.workspaceId}, User: ${post.userId}).`
             );
           } else {
             console.log(
-              `[PUBLISHING GUARD] YouTube live publishing NOT authorized (liveEnabled=${isYouTubeLiveEnabled}, channelMatch=${Boolean(authorizedYtChannelId && pPost.socialAccount.platformAccountId === authorizedYtChannelId)}, accountStatus=${pPost.socialAccount.status}). Safely intercepting with simulation.`
+              `[PUBLISHING GUARD] YouTube live publishing NOT authorized (liveEnabled=${isYouTubeLiveEnabled}, channelMatch=${isAuthorizedYouTubeLiveTarget}, accountStatus=${pPost.socialAccount.status}). Safely intercepting with simulation.`
             );
           }
         }
