@@ -89,6 +89,18 @@ export async function extractRepresentativeVideoFrames(
     throw new Error('Client video extraction requires a browser environment.');
   }
 
+  // Handle source parameter edge cases (e.g. deserialized draft objects)
+  let resolvedSource: Blob | string = source as any;
+  if (typeof source !== 'string' && !(source instanceof Blob)) {
+    if (source && typeof (source as any).url === 'string') {
+      resolvedSource = (source as any).url;
+    } else if (source && typeof (source as any).videoUrl === 'string') {
+      resolvedSource = (source as any).videoUrl;
+    } else {
+      throw new Error('Invalid video source provided for frame extraction: expected File, Blob, or URL string.');
+    }
+  }
+
   await extractorSemaphore.acquire();
   let objectUrl: string | null = null;
   let videoEl: HTMLVideoElement | null = null;
@@ -99,31 +111,83 @@ export async function extractRepresentativeVideoFrames(
     videoEl.playsInline = true;
     videoEl.preload = 'auto';
 
-    if (typeof source === 'string') {
-      videoEl.crossOrigin = 'anonymous';
-      videoEl.src = source;
-    } else {
-      objectUrl = URL.createObjectURL(source);
-      videoEl.src = objectUrl;
+    // Off-screen attachment prevents Chromium / WebKit decoder stalling for off-DOM video elements
+    videoEl.style.position = 'fixed';
+    videoEl.style.top = '-9999px';
+    videoEl.style.left = '-9999px';
+    videoEl.style.width = '1px';
+    videoEl.style.height = '1px';
+    videoEl.style.opacity = '0';
+    videoEl.style.pointerEvents = 'none';
+    if (document.body) {
+      document.body.appendChild(videoEl);
     }
 
-    // 1. Wait for video metadata to load (duration, dimensions)
+    // 1. Wait for video metadata and ready state to load
     await new Promise<void>((resolve, reject) => {
       if (!videoEl) return reject(new Error('Video element destroyed'));
 
+      let isFinished = false;
       const timeout = setTimeout(() => {
-        reject(new Error('Video metadata loading timed out. The file may be corrupt or an unsupported codec.'));
+        if (isFinished) return;
+        isFinished = true;
+        reject(
+          new Error(
+            'Video metadata loading timed out (15s). Ensure the video is encoded in a supported browser codec (MP4/H.264 or WebM) and the network transfer completed.'
+          )
+        );
       }, 15000);
 
-      videoEl.onloadedmetadata = () => {
-        clearTimeout(timeout);
-        resolve();
+      const checkMetadataReady = () => {
+        if (isFinished) return;
+        if (
+          videoEl &&
+          videoEl.videoWidth > 0 &&
+          videoEl.videoHeight > 0 &&
+          Number.isFinite(videoEl.duration) &&
+          videoEl.duration > 0
+        ) {
+          isFinished = true;
+          clearTimeout(timeout);
+          resolve();
+        }
       };
 
+      videoEl.onloadedmetadata = checkMetadataReady;
+      videoEl.onloadeddata = checkMetadataReady;
+      videoEl.oncanplay = checkMetadataReady;
+
       videoEl.onerror = () => {
+        if (isFinished) return;
+        isFinished = true;
         clearTimeout(timeout);
-        reject(new Error('Browser failed to load video. Ensure the video format is supported (MP4/H.264, WebM).'));
+        const err = videoEl?.error;
+        let detail = 'Browser failed to load video. Ensure the video format is supported (MP4/H.264, WebM).';
+        if (err) {
+          if (err.code === 4) { // MEDIA_ERR_SRC_NOT_SUPPORTED
+            detail = 'Video source or codec is not supported by your browser (H.265/HEVC is not supported by standard browser HTML5 video; use MP4/H.264 or WebM).';
+          } else if (err.code === 3) { // MEDIA_ERR_DECODE
+            detail = 'Browser encountered an internal decoder error while reading video frames. The file or codec stream may be corrupt.';
+          } else if (err.code === 2) { // MEDIA_ERR_NETWORK
+            detail = 'Network error occurred while fetching video media.';
+          }
+          if (err.message) {
+            detail += ` [${err.message}]`;
+          }
+        }
+        reject(new Error(detail));
       };
+
+      // Set source and start loading
+      if (typeof resolvedSource === 'string') {
+        videoEl.crossOrigin = 'anonymous';
+        videoEl.src = resolvedSource;
+      } else {
+        objectUrl = URL.createObjectURL(resolvedSource);
+        videoEl.src = objectUrl;
+      }
+
+      videoEl.load();
     });
 
     const duration = videoEl.duration || 1;
@@ -164,12 +228,28 @@ export async function extractRepresentativeVideoFrames(
       await new Promise<void>((resolve) => {
         if (!videoEl) return resolve();
 
-        const seekTimeout = setTimeout(() => resolve(), 5000);
+        let seekDone = false;
+        const seekTimeout = setTimeout(() => {
+          if (!seekDone) {
+            seekDone = true;
+            resolve();
+          }
+        }, 5000);
+
         videoEl.onseeked = () => {
+          if (!seekDone) {
+            seekDone = true;
+            clearTimeout(seekTimeout);
+            resolve();
+          }
+        };
+
+        try {
+          videoEl.currentTime = Math.min(Math.max(0, time), Math.max(0, duration - 0.05));
+        } catch {
           clearTimeout(seekTimeout);
           resolve();
-        };
-        videoEl.currentTime = time;
+        }
       });
 
       // Render frame to canvas
@@ -189,8 +269,8 @@ export async function extractRepresentativeVideoFrames(
       });
     }
 
-    const fileSize = typeof source === 'string' ? 0 : source.size;
-    const fileMime = typeof source === 'string' ? 'video/mp4' : (source.type || 'video/mp4');
+    const fileSize = typeof resolvedSource === 'string' ? 0 : (resolvedSource as Blob).size;
+    const fileMime = typeof resolvedSource === 'string' ? 'video/mp4' : ((resolvedSource as Blob).type || 'video/mp4');
 
     const metadata: VideoUnderstandingMetadata = {
       filename,
@@ -219,6 +299,14 @@ export async function extractRepresentativeVideoFrames(
     }
     if (videoEl) {
       try {
+        videoEl.onloadedmetadata = null;
+        videoEl.onloadeddata = null;
+        videoEl.oncanplay = null;
+        videoEl.onerror = null;
+        videoEl.onseeked = null;
+        if (videoEl.parentNode) {
+          videoEl.parentNode.removeChild(videoEl);
+        }
         videoEl.removeAttribute('src');
         videoEl.load();
       } catch {}

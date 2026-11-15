@@ -109,34 +109,38 @@ export function AiVideoCaptionModal({
   const [providerConfigured, setProviderConfigured] = useState<boolean | null>(null);
   const [customContext, setCustomContext] = useState('');
   const [overallProgress, setOverallProgress] = useState<{ completed: number; total: number } | null>(null);
+  const prevOpenRef = useRef(false);
 
-  // Sync initial configuration
+  // Sync initial configuration only when modal opens or initialPlatform changes
   useEffect(() => {
     if (isOpen) {
-      if (initialPlatform) {
-        const found = PLATFORMS.find((p) => p.id.toUpperCase() === initialPlatform.toUpperCase());
-        if (found) setPlatform(found.id);
-      }
+      if (!prevOpenRef.current) {
+        if (initialPlatform) {
+          const found = PLATFORMS.find((p) => p.id.toUpperCase() === initialPlatform.toUpperCase());
+          if (found) setPlatform(found.id);
+        }
 
-      if (initialVideos && initialVideos.length > 0) {
-        const mapped: VideoQueueItem[] = initialVideos.map((v) => ({
-          id: v.id,
-          file: v.file,
-          mediaAssetId: v.mediaAssetId,
-          videoUrl: v.videoUrl,
-          name: v.name,
-          size: v.size || 0,
-          mimeType: v.mimeType || 'video/mp4',
-          thumbnailUrl: v.thumbnailUrl || '',
-          status: 'Pending',
-        }));
-        setItems(mapped);
-      } else {
-        setItems([]);
-      }
+        if (initialVideos && initialVideos.length > 0) {
+          const mapped: VideoQueueItem[] = initialVideos.map((v) => ({
+            id: v.id,
+            file: v.file,
+            mediaAssetId: v.mediaAssetId,
+            videoUrl: v.videoUrl,
+            name: v.name,
+            size: v.size || 0,
+            mimeType: v.mimeType || 'video/mp4',
+            thumbnailUrl: v.thumbnailUrl || '',
+            status: 'Pending',
+          }));
+          setItems(mapped);
+        } else {
+          setItems([]);
+        }
 
-      fetchCreditBalance();
+        fetchCreditBalance();
+      }
     }
+    prevOpenRef.current = isOpen;
   }, [isOpen, initialPlatform, initialVideos]);
 
   const fetchCreditBalance = async () => {
@@ -196,21 +200,37 @@ export function AiVideoCaptionModal({
     let thumbUrl = item.thumbnailUrl;
 
     if (frames.length === 0) {
-      if (item.file) {
-        const extracted = await extractRepresentativeVideoFrames(item.file, item.name, mode);
-        frames = extracted.frames;
-        meta = extracted.metadata;
-        thumbUrl = extracted.thumbnailUrl;
-      } else if (item.videoUrl) {
-        // Fetch remote blob to sample frames in browser
-        const resp = await fetch(item.videoUrl);
-        const blob = await resp.blob();
-        const extracted = await extractRepresentativeVideoFrames(blob, item.name, mode);
-        frames = extracted.frames;
-        meta = extracted.metadata;
-        thumbUrl = extracted.thumbnailUrl;
-      } else {
+      const hasValidBlob = item.file && item.file instanceof Blob && item.file.size > 0;
+      const videoSource = hasValidBlob ? item.file : (item.videoUrl || null);
+
+      if (!videoSource) {
         throw new Error('Video source file or URL is missing.');
+      }
+
+      try {
+        const extracted = await extractRepresentativeVideoFrames(videoSource, item.name, mode);
+        frames = extracted.frames;
+        meta = extracted.metadata;
+        thumbUrl = extracted.thumbnailUrl;
+      } catch (extractErr: any) {
+        // If direct extraction via videoUrl failed, fallback to fetching as Blob
+        if (typeof videoSource === 'string') {
+          try {
+            const resp = await fetch(videoSource);
+            if (!resp.ok) {
+              throw new Error(`Failed to load video from URL (${resp.status} ${resp.statusText})`);
+            }
+            const blob = await resp.blob();
+            const extracted = await extractRepresentativeVideoFrames(blob, item.name, mode);
+            frames = extracted.frames;
+            meta = extracted.metadata;
+            thumbUrl = extracted.thumbnailUrl;
+          } catch (fetchErr: any) {
+            throw new Error(fetchErr?.message || extractErr?.message || 'Video frame extraction failed.');
+          }
+        } else {
+          throw extractErr;
+        }
       }
     }
 
