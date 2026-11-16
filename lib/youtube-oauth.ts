@@ -124,6 +124,24 @@ export async function exchangeYouTubeCodeForToken(code: string) {
     throw new YouTubeOAuthError('TOKEN_EXCHANGE_FAILED', data.error_description || data.error || 'Failed to exchange token');
   }
 
+  // Inspect granted scopes to require youtube.upload
+  const grantedScopes = typeof data.scope === 'string'
+    ? data.scope.split(/\s+/).map((s: string) => s.trim().toLowerCase())
+    : [];
+
+  const hasUploadScope = grantedScopes.some(
+    (s: string) => s === 'https://www.googleapis.com/auth/youtube.upload' || s.endsWith('/youtube.upload')
+  );
+
+  if (!hasUploadScope) {
+    console.warn('[YouTube OAuth Scope Validation] Missing required youtube.upload scope in granted scopes');
+    throw new YouTubeOAuthError(
+      'INSUFFICIENT_SCOPES',
+      'YouTube upload permission was not granted. Please allow all requested permissions so PostNexa can upload and publish your videos.',
+      403
+    );
+  }
+
   return {
     accessToken: data.access_token,
     refreshToken: data.refresh_token,
@@ -299,3 +317,42 @@ export async function refreshYouTubeToken(socialAccountId: string) {
     accessToken: data.access_token,
   };
 }
+
+/**
+ * Revoke a YouTube / Google OAuth token with Google's revocation endpoint.
+ * Accepts either an access token or a refresh token.
+ * Never logs raw token values.
+ */
+export async function revokeYouTubeToken(token: string): Promise<boolean> {
+  if (!token || typeof token !== 'string' || !token.trim()) {
+    return false;
+  }
+
+  try {
+    const response = await fetch('https://oauth2.googleapis.com/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: token.trim() }),
+    });
+
+    if (response.ok) {
+      console.log('[YouTube Token Revocation] Token revoked successfully with Google');
+      return true;
+    }
+
+    const data = await response.json().catch(() => ({}));
+    console.warn(
+      '[YouTube Token Revocation] Revocation returned non-200 status:',
+      response.status,
+      data?.error || ''
+    );
+    return false;
+  } catch (err: any) {
+    console.warn(
+      '[YouTube Token Revocation] Network or fetch error during token revocation:',
+      err?.message || err
+    );
+    return false;
+  }
+}
+

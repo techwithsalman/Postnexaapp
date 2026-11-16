@@ -4,20 +4,42 @@ import { signSessionToken, AUTH_COOKIE_NAME } from '@/lib/auth';
 import { WORKSPACE_TIMEZONE } from '@/lib/timezone';
 import { ensureDefaultPlans, getPlanByCode } from '@/lib/billing';
 import { getEnv } from '@/lib/env';
+import { verifyGoogleAuthState, GOOGLE_AUTH_STATE_COOKIE } from '@/lib/google-auth-state';
 
 export const dynamic = 'force-dynamic';
+
+function redirectWithClearedState(destUrl: string, appUrl: string): NextResponse {
+  const response = NextResponse.redirect(new URL(destUrl, appUrl));
+  response.cookies.set(GOOGLE_AUTH_STATE_COOKIE, '', {
+    path: '/',
+    maxAge: 0,
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+  });
+  return response;
+}
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const code = searchParams.get('code');
   const error = searchParams.get('error');
+  const state = searchParams.get('state');
+  const stateCookie = req.cookies.get(GOOGLE_AUTH_STATE_COOKIE)?.value;
 
   const appUrl = getEnv('NODE_ENV') === "production"
     ? (getEnv('APP_URL') || getEnv('NEXT_PUBLIC_APP_URL') || "https://app.postnexa.world")
     : "http://localhost:3000";
 
   if (error || !code) {
-    return NextResponse.redirect(new URL('/login?error=google_auth_failed', appUrl));
+    return redirectWithClearedState('/login?error=google_auth_failed', appUrl);
+  }
+
+  // Validate OAuth state parameter against the session cookie with HMAC check
+  const stateVerification = verifyGoogleAuthState(state, stateCookie);
+  if (!stateVerification.valid) {
+    console.warn(`[Google Auth Callback] OAuth state verification failed: ${stateVerification.error}`);
+    return redirectWithClearedState('/login?error=invalid_state', appUrl);
   }
 
   const clientId = getEnv('GOOGLE_CLIENT_ID');
@@ -25,7 +47,7 @@ export async function GET(req: NextRequest) {
   const redirectUri = `${appUrl}/api/auth/google/callback`;
 
   if (!clientId || !clientSecret) {
-    return NextResponse.redirect(new URL('/login?error=google_config_missing', appUrl));
+    return redirectWithClearedState('/login?error=google_config_missing', appUrl);
   }
 
   try {
@@ -178,9 +200,18 @@ export async function GET(req: NextRequest) {
       maxAge: 60 * 60 * 24 * 7,
     });
 
+    // Clear single-use state cookie upon successful authentication
+    response.cookies.set(GOOGLE_AUTH_STATE_COOKIE, '', {
+      path: '/',
+      maxAge: 0,
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+    });
+
     return response;
   } catch (error) {
     console.error('Google Auth Callback Error:', error);
-    return NextResponse.redirect(new URL('/login?error=google_auth_error', appUrl));
+    return redirectWithClearedState('/login?error=google_auth_error', appUrl);
   }
 }

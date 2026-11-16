@@ -137,7 +137,7 @@ export const DEMO_SOCIAL_ACCOUNTS: DemoSocialAccount[] = [
     profileImageUrl:
       'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
     status: 'CONNECTED',
-    scope: 'https://www.googleapis.com/auth/youtube.upload',
+    scope: 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly',
   },
   {
     platform: 'X',

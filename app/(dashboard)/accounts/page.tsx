@@ -104,6 +104,37 @@ function getOAuthNotice(search: string) {
     };
   }
 
+  if (params.get('youtube_connected') || params.get('connected') === 'youtube') {
+    return {
+      type: 'success' as const,
+      message: 'YouTube channel connected successfully.',
+    };
+  }
+
+  const ytError = params.get('youtube_error');
+  const ytErrorDesc = params.get('youtube_error_desc');
+  if (ytError) {
+    const ytMessages: Record<string, string> = {
+      insufficient_scopes: 'YouTube connection failed: Required YouTube upload permissions were not granted. Please allow all permissions so PostNexa can upload and publish your videos.',
+      access_denied: 'YouTube authorization was denied or cancelled.',
+      missing_params: 'YouTube authorization parameters were missing or invalid. Please try connecting again.',
+      state_expired: 'YouTube OAuth session expired. Please try connecting again.',
+      state_consumed: 'This YouTube authorization was already used. Please start a fresh connection.',
+      token_exchange_failed: 'Failed to exchange authorization code with Google. Check client credentials and redirect URI.',
+      callback_failed: 'YouTube connection failed during callback processing. Please try again.',
+      youtube_config_missing: 'YouTube OAuth credentials are not configured in environment variables.',
+      youtube_oauth_failed: 'YouTube connection failed. Please try again.',
+    };
+
+    const baseMessage = ytMessages[ytError] || `YouTube connection failed (${ytError}).`;
+    const fullMessage = ytErrorDesc ? `${baseMessage} [Details: ${ytErrorDesc}]` : baseMessage;
+
+    return {
+      type: 'error' as const,
+      message: fullMessage,
+    };
+  }
+
   const ttError = params.get('tiktok_error');
   const ttErrorDesc = params.get('tiktok_error_desc');
   if (ttError) {
@@ -243,6 +274,10 @@ export default function ConnectedAccountsPage() {
           const qs = `?tiktok_error=${encodeURIComponent(err)}${errDesc ? `&tiktok_error_desc=${encodeURIComponent(errDesc)}` : ''}`;
           const notice = getOAuthNotice(qs);
           setOauthNotice(notice || { type: 'error', message: 'TikTok connection failed: ' + err });
+        } else if (plat === 'YOUTUBE') {
+          const qs = `?youtube_error=${encodeURIComponent(err)}${errDesc ? `&youtube_error_desc=${encodeURIComponent(errDesc)}` : ''}`;
+          const notice = getOAuthNotice(qs);
+          setOauthNotice(notice || { type: 'error', message: 'YouTube connection failed: ' + err });
         } else {
           setOauthNotice({ type: 'error', message: 'Connection failed: ' + err });
         }

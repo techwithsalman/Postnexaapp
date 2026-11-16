@@ -12,6 +12,8 @@ import {
 
 import { isRealTikTokConfigured, getTikTokEnvironmentInfo, syncTikTokAccountTokenStatuses } from '@/lib/tiktok-oauth';
 import { getWorkspaceEntitlements, serializeEntitlements } from '@/lib/billing';
+import { decryptToken } from '@/lib/crypto';
+import { revokeYouTubeToken } from '@/lib/youtube-oauth';
 
 export async function GET() {
   try {
@@ -87,7 +89,7 @@ const accounts = await prisma.socialAccount.findMany({
 
 export async function DELETE(req: NextRequest) {
   try {
-    const session = await getSession();
+    const session = await getSession(req);
     if (!session) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
@@ -99,8 +101,35 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Account ID is required' }, { status: 400 });
     }
 
-    await prisma.socialAccount.delete({
+    const account = await prisma.socialAccount.findFirst({
       where: { id: accountId, workspaceId: session.workspaceId },
+      include: { token: true },
+    });
+
+    if (!account) {
+      return NextResponse.json({ error: 'Account not found' }, { status: 404 });
+    }
+
+    // Attempt token revocation with Google prior to deletion if this is a YouTube account
+    if (account.platform === 'YOUTUBE' && account.token) {
+      try {
+        const tokenToRevoke = account.token.refreshToken
+          ? decryptToken(account.token.refreshToken)
+          : (account.token.accessToken ? decryptToken(account.token.accessToken) : '');
+        if (tokenToRevoke) {
+          await revokeYouTubeToken(tokenToRevoke);
+        }
+      } catch (revErr: any) {
+        // Safe fallback: never block user disconnection if Google's endpoint fails or token is already invalid
+        console.warn(
+          '[Accounts API] Non-fatal YouTube token revocation failure during disconnect:',
+          revErr?.message || revErr
+        );
+      }
+    }
+
+    await prisma.socialAccount.delete({
+      where: { id: account.id },
     });
 
     return NextResponse.json({ success: true, message: 'Account disconnected successfully' });

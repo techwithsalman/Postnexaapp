@@ -24,7 +24,9 @@ export function createOAuthCallbackResponse(
     ? `${effectiveBaseUrl}/accounts?connected=${platLower}&${platLower}_connected=1`
     : (platLower === 'tiktok'
         ? `${effectiveBaseUrl}/accounts?tiktok_error=${encodeURIComponent(errorToken || 'tiktok_oauth_failed')}${descParam}`
-        : `${effectiveBaseUrl}/accounts?meta_error=${encodeURIComponent(errorToken || 'oauth_failed')}${descParam}`);
+        : (platLower === 'youtube'
+            ? `${effectiveBaseUrl}/accounts?youtube_error=${encodeURIComponent(errorToken || 'youtube_oauth_failed')}${descParam}`
+            : `${effectiveBaseUrl}/accounts?meta_error=${encodeURIComponent(errorToken || 'oauth_failed')}${descParam}`));
 
   const html = `
     <!DOCTYPE html>
