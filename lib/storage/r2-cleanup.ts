@@ -47,7 +47,7 @@ export function extractObjectKey(mediaUrl: string): string {
  */
 export async function canDeleteMediaAsset(
   mediaAssetId: string,
-  options?: { failedRetentionHours?: number }
+  options?: { failedRetentionHours?: number; ignoreRetentionGrace?: boolean }
 ): Promise<{ canDelete: boolean; reason: string }> {
   const mediaAsset = await prisma.mediaAsset.findUnique({
     where: { id: mediaAssetId },
@@ -73,6 +73,13 @@ export async function canDeleteMediaAsset(
 
   // If media asset has no associated ContentPosts (unattached upload)
   if (!mediaAsset.posts || mediaAsset.posts.length === 0) {
+    if (
+      options?.ignoreRetentionGrace ||
+      mediaAsset.url.startsWith('archived_retry://') ||
+      mediaAsset.url.startsWith('archived_pending://')
+    ) {
+      return { canDelete: true, reason: 'Exclusively owned, explicitly deleted, or retry-queued media asset eligible for cleanup.' };
+    }
     const assetAgeMs = now - new Date(mediaAsset.createdAt).getTime();
     const abandonedRetentionMs = DEFAULT_ABANDONED_RETENTION_HOURS * 3600 * 1000;
     if (assetAgeMs >= abandonedRetentionMs) {
@@ -135,6 +142,9 @@ export async function safeCleanupMediaAsset(
   workspaceId: string,
   options?: {
     failedRetentionHours?: number;
+    ignoreRetentionGrace?: boolean;
+    auditAction?: string;
+    auditDetails?: string;
     deleteR2Fn?: (objectKey: string, workspaceId: string) => Promise<{ success: boolean; error?: string }>;
   }
 ): Promise<CleanupResult> {
@@ -221,8 +231,8 @@ export async function safeCleanupMediaAsset(
       await prisma.activityLog.create({
         data: {
           workspaceId,
-          action: 'R2_MEDIA_AUTO_CLEANUP',
-          details: `Automatically cleaned up private R2 video object key: ${objectKey}`,
+          action: options?.auditAction || 'R2_MEDIA_AUTO_CLEANUP',
+          details: options?.auditDetails || `Automatically cleaned up private R2 video object key: ${objectKey}`,
           metadata: JSON.stringify({ mediaAssetId, objectKey }),
         },
       });
@@ -275,6 +285,9 @@ export async function processScheduledMediaCleanup(options?: {
       { url: { startsWith: 'archived_pending://' } },
     ],
     OR: [
+      {
+        url: { startsWith: 'archived_retry://' },
+      },
       {
         posts: { none: {} },
         createdAt: { lte: unattachedCutoff },
@@ -347,5 +360,160 @@ export async function processScheduledMediaCleanup(options?: {
     skippedCount,
     failedCount,
     results,
+  };
+}
+
+export interface DeletePostResult {
+  success: boolean;
+  postDeleted: boolean;
+  mediaCleanup: {
+    action: 'DELETED' | 'SKIPPED' | 'FAILED' | 'NONE';
+    reason: string;
+    mediaAssetId?: string;
+    objectKey?: string;
+  };
+  error?: string;
+}
+
+/**
+ * Permanently deletes a scheduled or draft ContentPost and safely deletes its exclusive
+ * media object from Cloudflare R2. If the media asset is shared with any other post or
+ * active design project, the media asset and R2 object are safely preserved.
+ */
+export async function deletePostAndAssociatedMedia(
+  postId: string,
+  workspaceId: string,
+  options?: {
+    deleteR2Fn?: (objectKey: string, workspaceId: string) => Promise<{ success: boolean; error?: string }>;
+  }
+): Promise<DeletePostResult> {
+  const post = await prisma.contentPost.findUnique({
+    where: { id: postId },
+    include: {
+      platformPosts: true,
+      mediaAsset: true,
+    },
+  });
+
+  if (!post || post.workspaceId !== workspaceId) {
+    return {
+      success: false,
+      postDeleted: false,
+      mediaCleanup: { action: 'NONE', reason: 'Post not found or unauthorized' },
+      error: 'Post not found',
+    };
+  }
+
+  // Active publishing guard: Never delete posts that are actively uploading or processing
+  const isPostProcessing = post.status === 'PROCESSING' || post.status === 'UPLOADING';
+  const hasActivePlatformPost = post.platformPosts.some(
+    (p) => p.status === 'PROCESSING' || p.status === 'UPLOADING'
+  );
+  const hasResumableUpload = post.platformPosts.some(
+    (p) =>
+      p.metadata &&
+      (p.metadata.includes('youtubeUploadUrl') || p.metadata.includes('uploadUrl')) &&
+      p.status !== 'PUBLISHED'
+  );
+
+  if (isPostProcessing || hasActivePlatformPost || hasResumableUpload) {
+    return {
+      success: false,
+      postDeleted: false,
+      mediaCleanup: { action: 'SKIPPED', reason: 'Post is currently being processed or uploaded.' },
+      error: 'Cannot delete post while it is actively publishing or uploading. Please wait for publishing to finish.',
+    };
+  }
+
+  const mediaAsset = post.mediaAsset;
+
+  // If no media asset, or local file, or already archived:
+  if (!mediaAsset || !mediaAsset.url || mediaAsset.url.startsWith('archived://')) {
+    await prisma.contentPost.delete({
+      where: { id: postId },
+    });
+    return {
+      success: true,
+      postDeleted: true,
+      mediaCleanup: { action: 'NONE', reason: 'Post had no active R2 media asset attached.' },
+    };
+  }
+
+  const objectKey = extractObjectKey(mediaAsset.url);
+  if (!objectKey) {
+    await prisma.contentPost.delete({
+      where: { id: postId },
+    });
+    return {
+      success: true,
+      postDeleted: true,
+      mediaCleanup: { action: 'NONE', reason: 'Media is a local file or non-R2 asset.' },
+    };
+  }
+
+  // Check whether media is shared by any other post or active design project
+  const [otherPostsCount, activeDesignsCount] = await Promise.all([
+    prisma.contentPost.count({
+      where: {
+        mediaAssetId: mediaAsset.id,
+        id: { not: postId },
+      },
+    }),
+    prisma.designProject.count({
+      where: {
+        exportedMediaAssetId: mediaAsset.id,
+        isArchived: false,
+      },
+    }),
+  ]);
+
+  if (otherPostsCount > 0 || activeDesignsCount > 0) {
+    // Shared media protection: delete post only, preserve R2 object and MediaAsset
+    await prisma.contentPost.delete({
+      where: { id: postId },
+    });
+
+    await prisma.activityLog.create({
+      data: {
+        workspaceId,
+        action: 'POST_DELETED',
+        details: `Deleted scheduled post ${postId}. Shared media asset ${mediaAsset.id} was preserved (${otherPostsCount} other post(s), ${activeDesignsCount} design(s)).`,
+        metadata: JSON.stringify({ postId, mediaAssetId: mediaAsset.id, objectKey, otherPostsCount, activeDesignsCount }),
+      },
+    }).catch(() => {});
+
+    return {
+      success: true,
+      postDeleted: true,
+      mediaCleanup: {
+        action: 'SKIPPED',
+        reason: `Media is shared with other posts (${otherPostsCount}) or designs (${activeDesignsCount}) and was preserved.`,
+        mediaAssetId: mediaAsset.id,
+        objectKey,
+      },
+    };
+  }
+
+  // Exclusive media: delete post first to detach, then safely delete R2 object and archive MediaAsset
+  await prisma.contentPost.delete({
+    where: { id: postId },
+  });
+
+  const cleanupResult = await safeCleanupMediaAsset(mediaAsset.id, workspaceId, {
+    ignoreRetentionGrace: true,
+    auditAction: 'R2_MEDIA_POST_DELETED_CLEANUP',
+    auditDetails: `Permanently deleted private R2 video object key: ${objectKey} upon deletion of scheduled post ${postId}`,
+    deleteR2Fn: options?.deleteR2Fn,
+  });
+
+  return {
+    success: true,
+    postDeleted: true,
+    mediaCleanup: {
+      action: cleanupResult.action,
+      reason: cleanupResult.reason || '',
+      mediaAssetId: mediaAsset.id,
+      objectKey,
+    },
   };
 }
