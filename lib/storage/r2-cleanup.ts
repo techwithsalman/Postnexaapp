@@ -153,8 +153,8 @@ export async function safeCleanupMediaAsset(
     return { mediaAssetId, success: false, action: 'SKIPPED', reason: err };
   }
 
-  if (!mediaAsset.url || mediaAsset.url.startsWith('archived://')) {
-    return { mediaAssetId, success: true, action: 'SKIPPED', reason: 'MediaAsset already cleaned up and archived.' };
+  if (!mediaAsset.url || mediaAsset.url.startsWith('archived://') || mediaAsset.url.startsWith('archived_pending://')) {
+    return { mediaAssetId, success: true, action: 'SKIPPED', reason: 'MediaAsset already cleaned up or pending claim.' };
   }
 
   const check = await canDeleteMediaAsset(mediaAssetId, options);
@@ -173,9 +173,10 @@ export async function safeCleanupMediaAsset(
     where: {
       id: mediaAssetId,
       workspaceId,
-      NOT: {
-        url: { startsWith: 'archived://' },
-      },
+      NOT: [
+        { url: { startsWith: 'archived://' } },
+        { url: { startsWith: 'archived_pending://' } },
+      ],
     },
     data: {
       url: `archived_pending://${objectKey}`,
@@ -210,15 +211,13 @@ export async function safeCleanupMediaAsset(
 
   if (deleteResult.success) {
     // Permanently mark as archived://${objectKey}
-    await prisma.mediaAsset
-      .update({
+    try {
+      await prisma.mediaAsset.update({
         where: { id: mediaAssetId },
         data: { url: `archived://${objectKey}` },
-      })
-      .catch(() => {});
+      });
 
-    // Record activity audit log in database
-    try {
+      // Record activity audit log in database
       await prisma.activityLog.create({
         data: {
           workspaceId,
@@ -227,8 +226,11 @@ export async function safeCleanupMediaAsset(
           metadata: JSON.stringify({ mediaAssetId, objectKey }),
         },
       });
-    } catch {
-      // ignore log error
+    } catch (dbErr) {
+      console.error(
+        `[R2 Cleanup Guard] Failed to record archived status or activity log for asset ${mediaAssetId}:`,
+        dbErr
+      );
     }
 
     return { mediaAssetId, success: true, action: 'DELETED', reason: check.reason };
@@ -248,22 +250,72 @@ export async function safeCleanupMediaAsset(
 }
 
 /**
- * Scheduled maintenance worker that processes media asset cleanup for completed, abandoned, or expired posts
+ * Scheduled maintenance worker that processes media asset cleanup for completed, abandoned, or expired posts.
+ * Employs targeted candidate pre-filtering and a bounded scanning window to guarantee progress
+ * even if some assets are permanently blocked (e.g. drafts or active posts).
  */
 export async function processScheduledMediaCleanup(options?: {
   failedRetentionHours?: number;
+  abandonedRetentionHours?: number;
   batchSize?: number;
+  scanLimit?: number;
+  deleteR2Fn?: (objectKey: string, workspaceId: string) => Promise<{ success: boolean; error?: string }>;
 }) {
-  const batchLimit = Math.min(options?.batchSize ?? 3, 5); // Bounded to prevent Cloudflare 50-subrequest ceiling
-  const assets = await prisma.mediaAsset.findMany({
-    where: {
-      NOT: {
-        url: { startsWith: 'archived://' },
+  const batchLimit = Math.min(options?.batchSize ?? 3, 5); // Target deletions per batch (capped to 5)
+  const scanLimit = Math.min(options?.scanLimit ?? Math.max(batchLimit * 4, 15), 25); // Max candidate records to inspect
+  const abandonedRetentionHours = options?.abandonedRetentionHours ?? DEFAULT_ABANDONED_RETENTION_HOURS;
+  const unattachedCutoff = new Date(Date.now() - abandonedRetentionHours * 3600 * 1000);
+
+  // High-precision candidate query: pre-filter for assets that are either:
+  // 1. Unattached uploads older than the retention cutoff (24h)
+  // 2. Assets where all associated posts have non-active statuses AND configured non-active platform posts
+  const candidateWhere = {
+    NOT: [
+      { url: { startsWith: 'archived://' } },
+      { url: { startsWith: 'archived_pending://' } },
+    ],
+    OR: [
+      {
+        posts: { none: {} },
+        createdAt: { lte: unattachedCutoff },
       },
-    },
-    take: batchLimit,
+      {
+        posts: {
+          some: {},
+          every: {
+            status: { notIn: ACTIVE_POST_STATUSES },
+            platformPosts: {
+              some: {},
+              every: {
+                status: { notIn: ACTIVE_POST_STATUSES },
+              },
+            },
+          },
+        },
+      },
+    ],
+  };
+
+  let assets = await prisma.mediaAsset.findMany({
+    where: candidateWhere,
+    take: scanLimit,
     orderBy: { createdAt: 'asc' },
   });
+
+  // Resilient fallback: if the targeted filter returns 0 candidates, scan a bounded window
+  // of general unarchived assets to ensure no edge-case candidate is ever left behind
+  if (assets.length === 0) {
+    assets = await prisma.mediaAsset.findMany({
+      where: {
+        NOT: [
+          { url: { startsWith: 'archived://' } },
+          { url: { startsWith: 'archived_pending://' } },
+        ],
+      },
+      take: scanLimit,
+      orderBy: { createdAt: 'asc' },
+    });
+  }
 
   const results: CleanupResult[] = [];
   let deletedCount = 0;
@@ -271,15 +323,26 @@ export async function processScheduledMediaCleanup(options?: {
   let failedCount = 0;
 
   for (const asset of assets) {
+    // Break early once target deletion quota is reached to conserve subrequests
+    if (deletedCount >= batchLimit) {
+      break;
+    }
+
     const result = await safeCleanupMediaAsset(asset.id, asset.workspaceId, options);
     results.push(result);
-    if (result.action === 'DELETED') deletedCount++;
-    else if (result.action === 'SKIPPED') skippedCount++;
-    else if (result.action === 'FAILED') failedCount++;
+
+    if (result.action === 'DELETED') {
+      deletedCount++;
+    } else if (result.action === 'SKIPPED') {
+      skippedCount++;
+    } else if (result.action === 'FAILED') {
+      failedCount++;
+    }
   }
 
   return {
-    scannedCount: assets.length,
+    scannedCount: results.length,
+    candidatesFound: assets.length,
     deletedCount,
     skippedCount,
     failedCount,
