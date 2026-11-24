@@ -373,7 +373,7 @@ User completed Google OAuth consent screen for YouTube connection, but upon retu
 
 ## 16. Pending Work / Roadmap
 
-1. **Google OAuth Verification Video**: Record continuous 1080p demonstration video of the OAuth consent screen with expanded `youtube.upload` and `youtube.readonly` scopes now that the database and authentication are 100% online.
+1. **Google OAuth Verification Video Submission**: Complete recording with human user Google authentication and submit the continuous 1080p demonstration video of the OAuth consent screen with expanded `youtube.upload` and `youtube.readonly` scopes using the prepared kit in `docs/google-youtube-api-review/`.
 2. **Submit Verification to Google**: Submit recorded demonstration URL to Google Cloud Console OAuth Trust & Safety team.
 3. **Scheduled Background Cron Activation**: Un-comment cron triggers in `wrangler.production.jsonc` once end-to-end publishing tests are verified.
 4. **Standalone Media Library**: Add bulk tag management and drag-and-drop folder organization to the Media dashboard.
@@ -382,9 +382,24 @@ User completed Google OAuth consent screen for YouTube connection, but upon retu
 
 ## 17. AI Session Handover
 
-- **Current Repository State**: Production fully operational on Supabase PostgreSQL via Cloudflare Hyperdrive. All 48 test assertions passing. TypeScript check passing with 0 errors.
+- **Current Repository State**: Production fully operational on Supabase PostgreSQL via Cloudflare Hyperdrive. All 48 test assertions passing. TypeScript check passing with 0 errors. YouTube API review guide, scene-by-scene script, and sample video generated in `docs/google-youtube-api-review/`.
 - **Verified Facts**:
   - Supabase target project: `postnexa-production` (`vxrlxneexwpctvhkovbk`) in Northeast Asia (Seoul, `ap-northeast-2`) under `postnexa.online@gmail.com` organization `PostNexa` (`norpvadupgsmqamgectg`).
+  - Plan: 100% Free ($0 spend).
+  - All 28 Prisma models and tables migrated and active.
+  - Default SaaS plans (`FREE`, `STARTER`, `PRO`, `AGENCY`) seeded.
+  - Cloudflare Hyperdrive config `postnexa-production-db` (`285138a3ff9840f39c0b083cb1f3eb7e`) bound to `env.HYPERDRIVE` on port 5432, eliminating edge socket disconnects.
+  - `lib/prisma.ts` dual-driver adapter supports both Neon (`@prisma/adapter-neon` via HTTP fetch) and Supabase (`@prisma/adapter-pg` with `PrismaPg` via Hyperdrive).
+  - Cloudflare Production Worker Version ID: `427a93a4-f9d6-4540-b8c9-270eb7769dac`.
+  - YouTube OAuth callback failure investigated, fixed, tested with unit tests, built, and deployed live to `app.postnexa.world`.
+  - Review kit prepared in `docs/google-youtube-api-review/` including `RECORDING_SCRIPT_AND_SCENE_GUIDE.md`, `YOUTUBE_API_PRODUCTION_REVIEW_AUDIT.md`, and 1080p `demo-sample-video.mp4`.
+  - Neon HTTP 402 Quota Exceeded error is completely resolved in production.
+  - Neon source database data remains safely stored on Neon storage.
+- **Instructions for Next Agent**:
+  - Do NOT remove `@prisma/adapter-pg` or revert Hyperdrive support in `lib/prisma.ts`.
+  - Do NOT drop or pop `stash@{0}`.
+  - Do NOT touch `postnexa-website` (this is the `Postnexaapp` repository).
+  - Keep `DISABLE_REAL_PUBLISHING=true` in `wrangler.production.jsonc` until user authorizes live broadcasting.
   - Plan: 100% Free ($0 spend).
   - All 28 Prisma models and tables migrated and active.
   - Default SaaS plans (`FREE`, `STARTER`, `PRO`, `AGENCY`) seeded.
