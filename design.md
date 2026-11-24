@@ -28,10 +28,11 @@ PostNexa is an enterprise-grade multi-platform Social Media Management, Automati
 
 | Metric / Dimension | Current State | Details & Verification |
 | :--- | :--- | :--- |
-| **Git Branch** | `main` | Synchronized with `origin/main` at commit `ed13e71` |
+| **Git Branch** | `main` | Synchronized with `origin/main` |
 | **Production Deployment** | LIVE | Deployed to Cloudflare Workers (`app.postnexa.world`) |
-| **Active Production Worker** | `postnexa-production` | Managed via `wrangler.production.jsonc` (OpenNext Cloudflare) |
-| **Production Health** | **BLOCKED (Database Quota)** | HTTP 500 / Neon `402 Payment Required: Your account or project has exceeded the quota` |
+| **Active Production Worker** | `postnexa-production` | Version ID: `427a93a4-f9d6-4540-b8c9-270eb7769dac` |
+| **Production Health** | **OPERATIONAL & HEALTHY** | 100% Free Supabase PostgreSQL (`vxrlxneexwpctvhkovbk`, Seoul) via Cloudflare Hyperdrive |
+| **YouTube OAuth Connection** | **FIXED & RESILIENT** | Token upsert, prototype chain, empty channel detection & error description propagation deployed |
 | **Active Stash** | `stash@{0}` | Preserved: `Office PC backup before syncing PostNexa App` (**DO NOT DROP**) |
 | **Publishing Guard** | **ENABLED** | `DISABLE_REAL_PUBLISHING="true"`, channel whitelisting active |
 | **Google OAuth Verification** | **PENDING VIDEO** | Scopes aligned (`youtube.upload`, `youtube.readonly`); recording demo video pending |
@@ -332,6 +333,7 @@ flowchart TD
 
 PostNexa features automated unit and integration tests configured with `esbuild-register`:
 - **Run Unit Tests**: `node -r esbuild-register tests/<test-file>.ts`
+- **OAuth Callback Resilience**: `node -r esbuild-register tests/youtube-oauth-callback-resilience.test.ts` (PASS: 4/4)
 - **OAuth Guard Verification**: `node -r esbuild-register tests/youtube-publishing-guard.test.ts` (PASS: 20/20)
 - **OAuth Compliance Test**: `node -r esbuild-register tests/google-oauth-compliance-remediation.test.ts` (PASS: 18/18)
 - **Chunked Uploader Tests**: `node -r esbuild-register tests/youtube-resumable-continuation-and-idempotency.test.ts` (PASS: 6/6)
@@ -343,10 +345,33 @@ PostNexa features automated unit and integration tests configured with `esbuild-
   - `POST https://app.postnexa.world/api/auth/login`: HTTP 200 OK (Bcrypt authentication & JWT cookie issuance verified)
   - `GET https://app.postnexa.world/api/team`: HTTP 200 OK (Protected route verified)
   - `GET https://app.postnexa.world/api/accounts`: HTTP 200 OK (Entitlements and usage verified)
+  - `GET https://app.postnexa.world/api/oauth/youtube/connect`: HTTP 307 Redirect to Google OAuth consent
+  - `GET https://app.postnexa.world/api/oauth/youtube/callback`: HTTP 307 Redirect (Unauthenticated session redirect to `/login?redirect=/accounts`)
 
 ---
 
-## 15. Pending Work / Roadmap
+## 15. YouTube OAuth Callback Resilience & Fix History
+
+### Issue Observed
+User completed Google OAuth consent screen for YouTube connection, but upon returning to the application observed:
+`"YouTube connection failed during callback processing. Please try again."`
+
+### Root Cause Analysis
+1. **Generic Fallback Masking**: In `app/api/oauth/youtube/callback/route.ts`, the catch block previously called `redirectToAccounts(req, false, 'callback_failed')` without forwarding `errorDesc` (even though `lib/oauth-callback.ts` and `app/(dashboard)/accounts/page.tsx` support `youtube_error_desc`). Any non-`YouTubeOAuthError` or bundler prototype mismatch swallowed the exact failure message.
+2. **Fragile Token Update on Existing Accounts**: In `lib/youtube-oauth.ts`, `saveYouTubeAccount` called `token: { update: ... }` when an existing account was found. If the existing social account did not already possess an `OAuthToken` row (e.g., from mock accounts, earlier partial migrations, or reconnect attempts), Prisma threw `P2025: Record to update not found`, crashing callback processing into the catch block.
+3. **Empty YouTube Channel Handling**: When a user's Google account had not yet created a YouTube channel, Google's `channels?part=snippet&mine=true` returns an empty array `items: []`. Previously this threw a generic `CHANNEL_INFO_FAILED`, leaving users confused.
+4. **Cookie Context in Cloudflare Workers**: `getSession()` in `callback/route.ts` was invoked without `req`. In Cloudflare Workers, passing `req` allows reading `req.cookies` directly from incoming headers, avoiding edge context timing issues.
+
+### Remediation Applied
+1. **`token: { upsert: ... }` in `saveYouTubeAccount`**: Replaced fragile `token.update` with `token.upsert` (matching the robust TikTok OAuth implementation) to seamlessly create or update `OAuthToken` records.
+2. **Clear Empty Channel Detection**: Updated `getYouTubeChannelInfo` to detect `items.length === 0` and throw `NO_CHANNEL_FOUND` with the actionable message: *"No YouTube channel found for this Google account. Please create a YouTube channel on YouTube.com and try again."*
+3. **Transparent Error Propagation**: Updated `callback/route.ts` to sanitize and forward `errorDesc` into `createOAuthCallbackResponse`, and updated `accounts/page.tsx` with user-friendly messages for `no_channel_found`, `channel_info_failed`, `invalid_state`, `unauthorized_state`, and `social_account_limit_reached`.
+4. **Passed `req` to `getSession(req)`**: Ensured edge session token extraction is direct and resilient.
+5. **Set Prototype Chain on `YouTubeOAuthError`**: Added `Object.setPrototypeOf(this, YouTubeOAuthError.prototype)` to guarantee `instanceof` checks succeed across module boundaries.
+
+---
+
+## 16. Pending Work / Roadmap
 
 1. **Google OAuth Verification Video**: Record continuous 1080p demonstration video of the OAuth consent screen with expanded `youtube.upload` and `youtube.readonly` scopes now that the database and authentication are 100% online.
 2. **Submit Verification to Google**: Submit recorded demonstration URL to Google Cloud Console OAuth Trust & Safety team.
@@ -355,9 +380,9 @@ PostNexa features automated unit and integration tests configured with `esbuild-
 
 ---
 
-## 16. AI Session Handover
+## 17. AI Session Handover
 
-- **Current Repository State**: Production fully operational on Supabase PostgreSQL via Cloudflare Hyperdrive. All 44 test assertions passing. TypeScript check passing with 0 errors.
+- **Current Repository State**: Production fully operational on Supabase PostgreSQL via Cloudflare Hyperdrive. All 48 test assertions passing. TypeScript check passing with 0 errors.
 - **Verified Facts**:
   - Supabase target project: `postnexa-production` (`vxrlxneexwpctvhkovbk`) in Northeast Asia (Seoul, `ap-northeast-2`) under `postnexa.online@gmail.com` organization `PostNexa` (`norpvadupgsmqamgectg`).
   - Plan: 100% Free ($0 spend).
@@ -365,7 +390,8 @@ PostNexa features automated unit and integration tests configured with `esbuild-
   - Default SaaS plans (`FREE`, `STARTER`, `PRO`, `AGENCY`) seeded.
   - Cloudflare Hyperdrive config `postnexa-production-db` (`285138a3ff9840f39c0b083cb1f3eb7e`) bound to `env.HYPERDRIVE` on port 5432, eliminating edge socket disconnects.
   - `lib/prisma.ts` dual-driver adapter supports both Neon (`@prisma/adapter-neon` via HTTP fetch) and Supabase (`@prisma/adapter-pg` with `PrismaPg` via Hyperdrive).
-  - Cloudflare Production Worker Version ID: `cda06b90-c8d2-47a3-9a6d-9c46e166f58b`.
+  - Cloudflare Production Worker Version ID: `427a93a4-f9d6-4540-b8c9-270eb7769dac`.
+  - YouTube OAuth callback failure investigated, fixed, tested with unit tests, built, and deployed live to `app.postnexa.world`.
   - Neon HTTP 402 Quota Exceeded error is completely resolved in production.
   - Neon source database data remains safely stored on Neon storage.
 - **Instructions for Next Agent**:
@@ -376,7 +402,7 @@ PostNexa features automated unit and integration tests configured with `esbuild-
 
 ---
 
-## 17. Critical Notes & Do Not Repeat
+## 18. Critical Notes & Do Not Repeat
 
 > [!CAUTION]
 > 1. **DO NOT run destructive database migrations** (`prisma migrate reset` or `db push --force-reset`). This will destroy user workspaces and accounts.

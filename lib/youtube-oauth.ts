@@ -10,6 +10,7 @@ export class YouTubeOAuthError extends Error {
   constructor(public code: string, message: string, public status = 400) {
     super(message);
     this.name = 'YouTubeOAuthError';
+    Object.setPrototypeOf(this, YouTubeOAuthError.prototype);
   }
 }
 
@@ -160,14 +161,22 @@ export async function getYouTubeChannelInfo(accessToken: string) {
   const data = await response.json();
   if (!response.ok || !data.items || data.items.length === 0) {
     console.error('[YouTube Channel Info Error]', data);
-    throw new YouTubeOAuthError('CHANNEL_INFO_FAILED', 'Failed to retrieve YouTube channel info');
+    if (data.items && data.items.length === 0) {
+      throw new YouTubeOAuthError(
+        'NO_CHANNEL_FOUND',
+        'No YouTube channel found for this Google account. Please create a YouTube channel on YouTube.com and try again.',
+        400
+      );
+    }
+    const message = data.error?.message || 'Failed to retrieve YouTube channel info from Google.';
+    throw new YouTubeOAuthError('CHANNEL_INFO_FAILED', message, response.status || 400);
   }
 
   const channel = data.items[0];
   return {
     id: channel.id,
-    title: channel.snippet.title,
-    thumbnailUrl: channel.snippet.thumbnails?.default?.url || null,
+    title: channel.snippet?.title || 'YouTube Channel',
+    thumbnailUrl: channel.snippet?.thumbnails?.default?.url || null,
   };
 }
 
@@ -176,6 +185,10 @@ export async function saveYouTubeAccount(
   channelInfo: Awaited<ReturnType<typeof getYouTubeChannelInfo>>,
   session: SessionPayload
 ) {
+  const encryptedAccessToken = encryptToken(tokenData.accessToken);
+  const encryptedRefreshToken = tokenData.refreshToken ? encryptToken(tokenData.refreshToken) : null;
+  const expiresAt = tokenData.expiresIn ? new Date(Date.now() + tokenData.expiresIn * 1000) : null;
+
   const existing = await prisma.socialAccount.findFirst({
     where: {
       workspaceId: session.workspaceId,
@@ -184,24 +197,44 @@ export async function saveYouTubeAccount(
     },
   });
 
-    if (existing) {
-    await prisma.socialAccount.update({
+  if (existing) {
+    const updatedAccount = await prisma.socialAccount.update({
       where: { id: existing.id },
       data: {
         name: channelInfo.title,
         username: channelInfo.title,
         profileImageUrl: channelInfo.thumbnailUrl,
         status: 'CONNECTED',
+        isMock: false,
         token: {
-          update: {
-            accessToken: encryptToken(tokenData.accessToken),
-            refreshToken: tokenData.refreshToken ? encryptToken(tokenData.refreshToken) : undefined,
-            expiresAt: tokenData.expiresIn ? new Date(Date.now() + tokenData.expiresIn * 1000) : null,
-          }
-        }
-      }
+          upsert: {
+            create: {
+              accessToken: encryptedAccessToken,
+              refreshToken: encryptedRefreshToken,
+              scope: tokenData.scopes,
+              expiresAt: expiresAt,
+            },
+            update: {
+              accessToken: encryptedAccessToken,
+              refreshToken: encryptedRefreshToken || undefined,
+              scope: tokenData.scopes,
+              expiresAt: expiresAt,
+            },
+          },
+        },
+      },
     });
-    return;
+
+    await prisma.activityLog.create({
+      data: {
+        workspaceId: session.workspaceId,
+        userId: session.userId,
+        action: 'ACCOUNT_CONNECTED',
+        details: `Reconnected YouTube Channel: ${channelInfo.title}.`,
+      },
+    });
+
+    return updatedAccount;
   }
 
   const entitlements = await getWorkspaceEntitlements(session.workspaceId);
@@ -215,10 +248,6 @@ export async function saveYouTubeAccount(
       403
     );
   }
-
-  const encryptedAccessToken = encryptToken(tokenData.accessToken);
-  const encryptedRefreshToken = tokenData.refreshToken ? encryptToken(tokenData.refreshToken) : null;
-  const expiresAt = tokenData.expiresIn ? new Date(Date.now() + tokenData.expiresIn * 1000) : null;
 
   const connectedAccount = await prisma.socialAccount.create({
     data: {
