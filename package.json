@@ -25,6 +25,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1134.0",
     "@neondatabase/serverless": "^0.10.4",
     "@prisma/adapter-neon": "^5.22.0",
+    "@prisma/adapter-pg": "^5.22.0",
     "@prisma/client": "^5.22.0",
     "@types/fabric": "^5.3.11",
     "bcryptjs": "^2.4.3",

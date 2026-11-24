@@ -16,6 +16,12 @@
       "bucket_name": "postnexa-media"
     }
   ],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "285138a3ff9840f39c0b083cb1f3eb7e"
+    }
+  ],
   "ai": {
     "binding": "AI"
   },
