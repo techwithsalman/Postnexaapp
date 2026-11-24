@@ -33,7 +33,7 @@ const nextConfig = {
       },
     ];
   },
-  output: process.env.ELECTRON_BUILD === 'true' ? 'standalone' : undefined,
+  output: 'standalone',
   reactStrictMode: true,
   images: {
     remotePatterns: [

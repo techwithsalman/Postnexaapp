@@ -415,3 +415,52 @@ User completed Google OAuth consent screen for YouTube connection, but upon retu
 > 3. **DO NOT remove Cloudflare Hyperdrive binding** (`env.HYPERDRIVE`). Raw unpooled TCP sockets in Cloudflare Workers can experience `Connection terminated unexpectedly` on edge node restarts. Hyperdrive maintains a robust pooled connection to Supabase.
 > 4. **DO NOT remove publishing safeguards** (`DISABLE_REAL_PUBLISHING="true"`) until user authorization is explicitly granted in writing.
 > 5. **DO NOT touch `postnexa-website` repository** while working in `Postnexaapp`.
+> 6. **DO NOT enable SSL on Cloudflare Hyperdrive proxy connections**. Hyperdrive terminates TLS to the origin database; Worker-to-Hyperdrive connections are local plain TCP. Enabling SSL causes driver TLS handshakes against plain proxy ports to hang indefinitely, triggering Error 1101/1102.
+> 7. **DO NOT cache `pg.Pool` or `PrismaClient` globally across requests in Cloudflare Workers**. In Cloudflare Workers, TCP sockets opened in one request cannot be reused in another request. Always scope client/pool instances to the request's `ExecutionContext` via `WeakMap`.
+
+---
+
+## 19. Incident Report: Cloudflare Error 1101 / 1102 Production Recovery (Nov 24, 2026)
+
+### 1. Incident Overview
+- **Incident Summary**: Users navigating to `https://app.postnexa.world/dashboard` or submitting credentials experienced Cloudflare Error 1101 ("Worker threw exception") and Error 1102 ("Worker exceeded resource limits").
+- **Incident Severity**: Critical Production Outage (P0).
+- **Time of Remediation**: November 24, 2026, 14:46 UTC.
+- **Recovered Production Version ID**: `68ad854f-a23d-4852-8ea9-c4cd1f4887f2`.
+- **Target Worker**: `postnexa-production` on `app.postnexa.world/*`.
+
+### 2. Root Cause Analysis
+1. **Hyperdrive SSL Handshake Deadlock**:
+   - In `lib/prisma.ts`, `isHyperdrive` evaluated to `false` when `createPrismaClient()` ran outside an explicit store parameter or without matching substrings.
+   - When `isHyperdrive` was `false`, `poolConfig.ssl = { rejectUnauthorized: false }` was applied to the Hyperdrive connection string.
+   - Cloudflare Hyperdrive's proxy operates locally on plain TCP (Hyperdrive terminates and manages SSL upstream to Supabase). Attempting a TLS handshake against Hyperdrive's local proxy port caused `node-postgres` to hang indefinitely waiting for TLS negotiation packets.
+2. **Cross-Request TCP Socket Leakage & Re-use**:
+   - `lib/prisma.ts` cached `_prismaClient` and `_pgPool` on `cfStore` (which points to `globalThis[Symbol.for('__cloudflare-context__')]`).
+   - Cloudflare Workers isolates strictly disallow network I/O on TCP sockets created during a prior completed request. Subsequent requests attempting to query the reused `_pgPool` stalled, resulting in Workers runtime cancellation: *"The Workers runtime canceled this request because it detected that your Worker's code had hung and would never generate a response."*
+3. **Pool Concurrency Limit (`max: 1`)**:
+   - `poolConfig.max` was set to `1`, causing internal pool exhaustion/deadlock whenever Prisma initiated nested relational queries (`User` with `WorkspaceMember` and `Workspace`) or concurrent operations.
+4. **OpenNext Standalone Manifest Dependency**:
+   - `next.config.js` was using conditional standalone output (`process.env.ELECTRON_BUILD === 'true' ? 'standalone' : undefined`), which prevented Next.js from generating `.next/standalone/server/pages-manifest.json` on production builds.
+
+### 3. Engineering Fixes Implemented
+1. **Robust Hyperdrive Detection (`lib/prisma.ts`)**:
+   - Implemented `isHyperdriveConnection()` checking `cfStore?.env?.HYPERDRIVE`, `globalThis` context symbols, and connection string properties.
+   - Strictly omitted `poolConfig.ssl` whenever Hyperdrive is active, allowing seamless local TCP proxy communication.
+   - Configured `poolConfig.max = 10` and `connectionTimeoutMillis: 5000` to support multi-query relational operations without deadlock.
+2. **Request-Scoped Client Isolation via `WeakMap`**:
+   - Replaced global context caching with `const requestClientMap = new WeakMap<object, PrismaClient>()` keyed by the request's `ExecutionContext` (`cfStore.ctx`).
+   - Sockets and clients are guaranteed to remain isolated to the active HTTP request, completely eliminating cross-request socket reuse and isolate hangs.
+   - If executed outside request scope (background cron), fresh isolated clients are constructed per invocation.
+3. **Build Artifact Normalization (`next.config.js`)**:
+   - Standardized `output: 'standalone'` across all environments so OpenNext Cloudflare bundler reliably packages `.open-next/worker.js`.
+4. **Clean Git Hygiene (`.gitignore`)**:
+   - Added `*.tsbuildinfo` and `Postnexaapp-main/` to `.gitignore` to maintain a clean working tree.
+
+### 4. Verification Evidence
+- **`POST https://app.postnexa.world/api/auth/login`**: HTTP 401 response with `{"error":"Invalid email or password."}` received in < 1.5s (database query verified working, no 1101/500).
+- **`POST https://app.postnexa.world/api/auth/signup`**: HTTP 200 response; User `probe2_*` and default workspace successfully provisioned on live Supabase PostgreSQL via Hyperdrive.
+- **`GET https://app.postnexa.world/dashboard`**: HTTP 200 OK rendered successfully with verified session token; zero Error 1101 exceptions.
+- **`GET https://app.postnexa.world/accounts`**: HTTP 200 OK.
+- **`GET https://app.postnexa.world/api/auth/me`**: HTTP 200 OK returning user identity, workspace details, and valid CSRF token.
+- **All YouTube OAuth Callback Resilience Tests**: 4/4 passing cleanly.
+- **TypeScript Check**: `npx tsc --noEmit` passing with 0 errors.

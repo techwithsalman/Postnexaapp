@@ -87,6 +87,20 @@ export function getDatabaseUrl(): string {
   return sanitizeDatabaseUrl(envUrl);
 }
 
+export function isHyperdriveConnection(connectionString: string, cfStore?: any): boolean {
+  if (cfStore?.env?.HYPERDRIVE) return true;
+  try {
+    const g = globalThis as any;
+    const cfContext = g[Symbol.for('__cloudflare-context__')] || g.__cf_context__;
+    if (cfContext?.env?.HYPERDRIVE) return true;
+    if (g?.env?.HYPERDRIVE) return true;
+  } catch {
+    // Ignore context lookup errors
+  }
+  if (connectionString.includes('hyperdrive')) return true;
+  return false;
+}
+
 export function getCloudflareStore(): any {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -121,57 +135,30 @@ function createPrismaClient(cfStore?: any): PrismaClient {
 
     let adapter: any;
     if (isNeon) {
-      let pool: NeonPool;
-      if (cfStore) {
-        if (!cfStore._neonPool) {
-          cfStore._neonPool = new NeonPool({ connectionString });
-        }
-        pool = cfStore._neonPool;
-      } else {
-        // In local dev/Node.js, create pool with reconnect handling and error listener to prevent dead WebSocket socket reuse
-        if (!global._neonPool) {
-          global._neonPool = new NeonPool({ connectionString });
-          global._neonPool.on('error', (err: any) => {
-            console.warn('[Neon Pool Connection Reset]', err?.message);
-            global._neonPool = undefined;
-          });
-        }
-        pool = isCloudflare ? new NeonPool({ connectionString }) : global._neonPool;
-      }
+      const pool = new NeonPool({ connectionString });
       adapter = new PrismaNeon(pool);
     } else {
       // Supabase or standard PostgreSQL via @prisma/adapter-pg
-      const isHyperdrive = connectionString.includes('hyperdrive') || Boolean(cfStore?.env?.HYPERDRIVE);
+      const isHyperdrive = isHyperdriveConnection(connectionString, cfStore);
       const poolConfig: any = {
         connectionString,
-        max: 1,
-        connectionTimeoutMillis: 10000,
+        max: 10,
+        connectionTimeoutMillis: 5000,
+        idleTimeoutMillis: 10000,
       };
+      // CRITICAL HYPERDRIVE REQUIREMENT:
+      // When connecting via Cloudflare Hyperdrive, TLS/SSL is terminated and managed by Hyperdrive.
+      // Application code in Workers connects to Hyperdrive over Cloudflare internal network WITHOUT SSL.
+      // Enabling SSL causes the driver to initiate a TLS handshake against Hyperdrive's plain proxy,
+      // hanging indefinitely and triggering Cloudflare Error 1101 / 1102.
       if (!isHyperdrive) {
         poolConfig.ssl = { rejectUnauthorized: false };
       }
 
-      let pool: PgPool;
-      if (cfStore) {
-        if (!cfStore._pgPool) {
-          cfStore._pgPool = new PgPool(poolConfig);
-          cfStore._pgPool.on('error', (err: any) => {
-            console.warn('[PG Pool Connection Reset]', err?.message);
-            delete cfStore._pgPool;
-            delete cfStore._prismaClient;
-          });
-        }
-        pool = cfStore._pgPool;
-      } else {
-        if (!global._pgPool) {
-          global._pgPool = new PgPool(poolConfig);
-          global._pgPool.on('error', (err: any) => {
-            console.warn('[PG Pool Connection Reset]', err?.message);
-            global._pgPool = undefined;
-          });
-        }
-        pool = isCloudflare ? new PgPool(poolConfig) : global._pgPool;
-      }
+      const pool = new PgPool(poolConfig);
+      pool.on('error', (err: any) => {
+        console.warn('[PostNexa DB Pool Warning]', err?.message);
+      });
       adapter = new PrismaPg(pool);
     }
 
@@ -199,23 +186,30 @@ function createPrismaClient(cfStore?: any): PrismaClient {
   });
 }
 
+// Request-scoped client cache for Cloudflare Workers (keyed by ExecutionContext).
+// Guarantees zero cross-request socket leakage, preventing stalled TCP connections.
+const requestClientMap = new WeakMap<object, PrismaClient>();
 let _clientInstance: PrismaClient | null = null;
 
 export function getClient(): PrismaClient {
-  const cfStore = getCloudflareStore();
-  if (cfStore) {
-    if (!cfStore._prismaClient) {
-      cfStore._prismaClient = createPrismaClient(cfStore);
-    }
-    return cfStore._prismaClient;
-  }
-
   const isCloudflare = typeof (globalThis as any).WebSocketPair !== 'undefined' || process.env.NEXT_RUNTIME === 'edge';
+
   if (isCloudflare) {
-    // In Cloudflare Worker without request store, create a fresh client to prevent cross-request socket reuse
-    return createPrismaClient();
+    const cfStore = getCloudflareStore();
+    const reqCtx = cfStore?.ctx;
+    if (reqCtx && typeof reqCtx === 'object') {
+      let client = requestClientMap.get(reqCtx);
+      if (!client) {
+        client = createPrismaClient(cfStore);
+        requestClientMap.set(reqCtx, client);
+      }
+      return client;
+    }
+    // Outside request context (cron trigger or background worker), return isolated client
+    return createPrismaClient(cfStore);
   }
 
+  // Node.js development / server runtime
   if (global.prisma) {
     return global.prisma;
   }
