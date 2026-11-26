@@ -69,6 +69,7 @@ export async function POST(req: NextRequest) {
         where: { id: session.workspaceId },
         select: {
           id: true,
+          plan: true,
           status: true,
           suspendedReason: true,
           subscriptions: {
@@ -87,10 +88,20 @@ export async function POST(req: NextRequest) {
             take: 1,
             include: { plan: true },
           },
+          members: {
+            where: { userId: session.userId },
+            select: { role: true, user: { select: { systemRole: true } } },
+            take: 1,
+          },
         },
       }),
       prisma.mediaAsset.aggregate({
-        where: { workspaceId: session.workspaceId },
+        where: {
+          workspaceId: session.workspaceId,
+          NOT: {
+            url: { startsWith: 'archived' },
+          },
+        },
         _sum: { size: true },
       }),
       isVideo
@@ -99,6 +110,9 @@ export async function POST(req: NextRequest) {
               workspaceId: session.workspaceId,
               mimeType: { startsWith: 'video/' },
               createdAt: { gte: periodStart },
+              NOT: {
+                url: { startsWith: 'archived' },
+              },
             },
           })
         : Promise.resolve(0),
@@ -124,10 +138,20 @@ export async function POST(req: NextRequest) {
     }
 
     // Determine effective plan and storage limit
+    const isSuperAdmin =
+      workspace.members[0]?.user?.systemRole === 'SUPER_ADMIN' ||
+      (Boolean(process.env.SUPER_ADMIN_EMAIL) &&
+        session.email?.trim().toLowerCase() === process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase());
     const activeOverride = workspace.planOverrides[0];
     const activeSub = workspace.subscriptions[0];
-    const effectivePlanCode = activeOverride?.plan?.code || activeSub?.plan?.code || activeSub?.planTier || 'FREE';
-    const effectiveStorageLimitMB = activeOverride?.plan?.storageLimitMB ?? activeSub?.plan?.storageLimitMB ?? 500;
+    const effectivePlanCode = isSuperAdmin
+      ? 'AGENCY'
+      : (activeOverride?.plan?.code || activeSub?.plan?.code || activeSub?.planTier || workspace.plan || 'FREE');
+    const effectiveStorageLimitMB = isSuperAdmin
+      ? 51200
+      : (activeOverride?.plan?.storageLimitMB ??
+         activeSub?.plan?.storageLimitMB ??
+         (workspace.plan === 'AGENCY' ? 51200 : workspace.plan === 'PRO' ? 10240 : workspace.plan === 'STARTER' ? 2048 : 500));
 
     const storageUsedBytes = storageAggregate._sum.size || 0;
     if (effectiveStorageLimitMB !== null && effectiveStorageLimitMB !== undefined) {

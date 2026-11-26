@@ -508,3 +508,63 @@ Previously, TikTok was disabled in the Bulk Upload & Schedule Matrix UI (`/bulk-
   - `npx tsc --noEmit`: 0 errors.
   - `npm run build:cloudflare`: OpenNext Worker bundled successfully into `.worker-next/index.mjs`.
 
+---
+
+## 21. Bulk Upload Starting Date Dynamic Default & Storage Quota Accounting Fix (Nov 26, 2026)
+
+### 1. Root Cause Analysis
+1. **Starting Date Hardcoding**:
+   - In `app/(dashboard)/bulk-upload/page.tsx:188`, `startDate` state was statically initialized with `useState('2026-09-01')`.
+   - Users opening the page saw the static date `09/01/2026` instead of the dynamic current date in the configured workspace timezone (`Asia/Karachi`).
+   - Furthermore, stale cached values in IndexedDB persisted the legacy date if a user had previously opened the page.
+2. **Storage Quota Calculation Bug ("699.3 MB / 500 MB")**:
+   - When users attempted to upload in Bulk Upload, `/api/upload/presigned` rejected the request with `403 STORAGE_LIMIT_REACHED: "You have reached your storage limit. Storage Used: 699.3 MB / 500 MB."` even though Cloudflare R2 had ample capacity.
+   - Investigation of the storage layers revealed:
+     * **Cloudflare R2 Bucket**: Holds ~865 MB total across all historical runs/tenants.
+     * **Workspace Media Assets in Supabase**: Active workspace (`cmwuemknw0001poqlc0k1c6m8`) actually only has 6 active media assets totaling **201,024,395 bytes (191.7 MB)**.
+     * **The Bug in `upload/presigned/route.ts:92-95`**: The query executed `prisma.mediaAsset.aggregate({ where: { workspaceId: session.workspaceId } })` without filtering out archived assets (`NOT: { url: { startsWith: 'archived' } }`).
+     * When posts or media are deleted or auto-cleaned by `lib/storage/r2-cleanup.ts`, R2 objects are deleted and database records are marked with `url: 'archived://${objectKey}'`.
+     * Because `upload/presigned/route.ts` did not filter out `archived` URLs (unlike `lib/billing.ts` and `app/api/media/route.ts`), it added 498 MB of archived historical records to the 191.7 MB of active files, producing **699.3 MB**.
+     * Since the workspace was on the default Free tier (`storageLimitMB: 500`), the calculation `699.3 MB + file > 500 MB` blocked all uploads.
+
+### 2. Architectural Fixes
+1. **Dynamic Starting Date (`app/(dashboard)/bulk-upload/page.tsx`)**:
+   - Replaced hardcoded initial state with `useState(() => getTodayDateKey(WORKSPACE_TIMEZONE))` using `lib/timezone.ts`.
+   - Updated `restoreFromStorage` so that any stale saved date in the past (such as `2026-09-01`) automatically rolls forward to today's date in the active timezone, while preserving legitimate current or future user selections.
+   - Updated `handleClearBatch` to reset `startDate` to today's date.
+   - Added `min={getTodayDateKey(timezone || WORKSPACE_TIMEZONE)}` to the date input to prevent accidental past-date selections.
+   - Ensured `generateScheduleMatrix` uses `activeStartDate = startDate || getTodayDateKey(timezone || WORKSPACE_TIMEZONE)`.
+2. **Storage Quota Accounting Alignment (`app/api/upload/presigned/route.ts` & `app/api/upload/multipart/route.ts`)**:
+   - Added `NOT: { url: { startsWith: 'archived' } }` to `prisma.mediaAsset.aggregate` in `upload/presigned/route.ts`.
+   - Added `NOT: { url: { startsWith: 'archived' } }` to `prisma.mediaAsset.count` for monthly video counts in both `upload/presigned/route.ts` and `upload/multipart/route.ts`.
+   - Corrected storage usage calculation to strictly reflect active R2 assets (**191.7 MB**), easily fitting within the 500 MB Free Plan limit.
+3. **Super Admin & Plan Resolution Alignment (`lib/billing.ts` & `upload/presigned/route.ts`)**:
+   - In `lib/billing.ts:getEffectivePlan`, added detection for workspace members with `systemRole === 'SUPER_ADMIN'` and directly configured `workspace.plan` tiers, ensuring Super Admin accounts receive Agency tier (51,200 MB storage limit, 2,000 bulk videos) during administrative testing.
+   - In `upload/presigned/route.ts`, checked member `systemRole === 'SUPER_ADMIN'` and environment `SUPER_ADMIN_EMAIL` to grant appropriate capacity.
+
+### 3. Verification & Live Deployment Evidence
+- **Automated Test Suite (`tests/bulk-upload-date-and-storage.test.ts`)**:
+  - Test 1: Dynamic starting date initialization in `Asia/Karachi` verified (`2026-11-26`).
+  - Test 2: Stale date protection and auto-rollover verified.
+  - Test 3: Schedule matrix generation across multiple days verified.
+  - Test 4: Storage calculation excluding `archived://` assets verified (191 MB active vs 699 MB false sum).
+  - Test 5: Super Admin plan allocation (51,200 MB storage allowance) verified.
+  - Outcome: **All 5 tests passed**.
+- **Regression Tests**:
+  - `tests/tiktok-bulk-upload-integration.test.ts`: **5/5 passed**.
+  - `tests/tiktok-direct-post-compliance.test.ts`: **5/5 passed**.
+  - `npx tsc --noEmit`: **0 errors**.
+- **Production Deployment**:
+  - Cloudflare Worker: `postnexa-production`
+  - Version ID: `3e8cd1c1-fbd6-4f57-b3eb-193dac889de3`
+  - Triggers: `app.postnexa.world/*`
+- **Live Browser Verification on `https://app.postnexa.world/bulk-upload`**:
+  - Starting Date input verified displaying `11/26/2026` (`2026-11-26` in `Asia/Karachi`).
+  - Real file upload of `demo_sample.mp4` executed in live browser:
+    * `POST /api/upload/presigned`: **200 OK**
+    * `PUT /api/upload/direct`: **200 OK**
+    * `POST /api/upload/finalize`: **200 OK**
+    * Item card displays green **`R2 Uploaded`** badge with rendered thumbnail.
+    * **Zero storage quota errors**.
+
+

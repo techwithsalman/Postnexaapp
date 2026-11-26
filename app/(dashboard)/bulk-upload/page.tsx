@@ -20,7 +20,7 @@ import {
   XCircle,
   Info,
 } from 'lucide-react';
-import { zonedDateTimeToUtcIso, WORKSPACE_TIMEZONE } from '@/lib/timezone';
+import { zonedDateTimeToUtcIso, WORKSPACE_TIMEZONE, getTodayDateKey } from '@/lib/timezone';
 import {
   type TikTokCreatorInfo,
   TIKTOK_POLICY_URLS,
@@ -185,7 +185,7 @@ export default function BulkUploadPage() {
     setScheduleGenerated(false);
   };
 
-  const [startDate, setStartDate] = useState('2026-09-01');
+  const [startDate, setStartDate] = useState(() => getTodayDateKey(WORKSPACE_TIMEZONE));
   const [timeSlots, setTimeSlots] = useState(['09:00', '12:00', '15:00', '18:00', '21:00']);
   const [timezone, setTimezone] = useState(WORKSPACE_TIMEZONE);
 
@@ -240,7 +240,14 @@ export default function BulkUploadPage() {
           if (saved.metadata) {
             if ((saved.metadata as any).batchId) setBatchId((saved.metadata as any).batchId);
             if (saved.metadata.bulkMasterCaption) setBulkMasterCaption(saved.metadata.bulkMasterCaption);
-            if (saved.metadata.startDate) setStartDate(saved.metadata.startDate);
+            if (saved.metadata.startDate) {
+              const currentToday = getTodayDateKey(saved.metadata.timezone || timezone || WORKSPACE_TIMEZONE);
+              if (saved.metadata.startDate < currentToday) {
+                setStartDate(currentToday);
+              } else {
+                setStartDate(saved.metadata.startDate);
+              }
+            }
             if (saved.metadata.postsPerDay) setPostsPerDay(saved.metadata.postsPerDay);
             if (saved.metadata.timezone) setTimezone(saved.metadata.timezone);
             if (saved.metadata.scheduleGenerated !== undefined) setScheduleGenerated(saved.metadata.scheduleGenerated);
@@ -332,7 +339,8 @@ export default function BulkUploadPage() {
 
     setGenerateError('');
     const slotsToUse = timeSlots.slice(0, postsPerDay);
-    const parts = startDate.split('-');
+    const activeStartDate = startDate || getTodayDateKey(timezone || WORKSPACE_TIMEZONE);
+    const parts = activeStartDate.split('-');
     const yyyyStart = parseInt(parts[0], 10);
     const mmStart = parseInt(parts[1], 10) - 1;
     const ddStart = parseInt(parts[2], 10);
@@ -803,6 +811,7 @@ export default function BulkUploadPage() {
     itemsRef.current = [];
     setRestoredBanner('');
     setScheduleGenerated(false);
+    setStartDate(getTodayDateKey(timezone || WORKSPACE_TIMEZONE));
     await clearBulkItemsStorage();
   };
 
@@ -1111,6 +1120,7 @@ export default function BulkUploadPage() {
               <input
                 type="date"
                 value={startDate}
+                min={getTodayDateKey(timezone || WORKSPACE_TIMEZONE)}
                 onChange={(e) => {
                   setStartDate(e.target.value);
                   setScheduleGenerated(false);

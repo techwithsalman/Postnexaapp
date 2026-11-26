@@ -75,7 +75,8 @@ export async function POST(req: NextRequest) {
             where: {
               workspaceId: session.workspaceId,
               mimeType: { startsWith: 'video/' },
-              createdAt: { gte: periodStart }
+              createdAt: { gte: periodStart },
+              NOT: { url: { startsWith: 'archived' } },
             }
           });
           try {

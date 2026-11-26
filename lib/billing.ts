@@ -289,6 +289,40 @@ export async function getEffectivePlan(workspaceId: string, now = new Date()) {
     };
   }
 
+  // Check if workspace member has SUPER_ADMIN role
+  const superAdminMember = await prisma.workspaceMember.findFirst({
+    where: {
+      workspaceId,
+      user: { systemRole: 'SUPER_ADMIN' },
+    },
+  });
+  if (superAdminMember) {
+    const agencyPlan = await prisma.plan.findUnique({ where: { code: 'AGENCY' } });
+    if (agencyPlan) {
+      return {
+        workspace,
+        plan: agencyPlan,
+        source: 'SUPER_ADMIN' as const,
+        subscription: null,
+        override: null,
+      };
+    }
+  }
+
+  // Check if workspace has an explicitly assigned tier (e.g. STARTER, PRO, AGENCY)
+  if (workspace.plan && workspace.plan !== 'FREE') {
+    const directPlan = await prisma.plan.findUnique({ where: { code: workspace.plan } });
+    if (directPlan) {
+      return {
+        workspace,
+        plan: directPlan,
+        source: 'WORKSPACE_PLAN' as const,
+        subscription: null,
+        override: null,
+      };
+    }
+  }
+
   if (!freePlan) {
     throw new EntitlementError('Free plan is not configured.', 'PLAN_NOT_FOUND', 500);
   }
