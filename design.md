@@ -1,7 +1,7 @@
 # PostNexa Application — Permanent Architecture & Project Memory (`design.md`)
 
 > **Document Status**: ACTIVE LIVING SPECIFICATION & SYSTEM OF RECORD  
-> **Last Updated**: November 23, 2026  
+> **Last Updated**: November 26, 2026  
 > **Repository**: [https://github.com/techwithsalman/Postnexaapp](https://github.com/techwithsalman/Postnexaapp)  
 > **Production URL**: [https://app.postnexa.world](https://app.postnexa.world)  
 > **Production Target**: Cloudflare Worker `postnexa-production` (Zone: `postnexa.world`)  
@@ -28,12 +28,12 @@ PostNexa is an enterprise-grade multi-platform Social Media Management, Automati
 
 | Metric / Dimension | Current State | Details & Verification |
 | :--- | :--- | :--- |
-| **Git Branch** | `main` | Synchronized with `origin/main` |
+| **Git Branch** | `main` | Synchronized with `origin/main` (commit `6227c51`) |
 | **Production Deployment** | LIVE | Deployed to Cloudflare Workers (`app.postnexa.world`) |
-| **Active Production Worker** | `postnexa-production` | Version ID: `427a93a4-f9d6-4540-b8c9-270eb7769dac` |
+| **Active Production Worker** | `postnexa-production` | Version ID: `bd5b02bb-e41a-4d6b-8ffe-00f47fead992` |
 | **Production Health** | **OPERATIONAL & HEALTHY** | 100% Free Supabase PostgreSQL (`vxrlxneexwpctvhkovbk`, Seoul) via Cloudflare Hyperdrive |
 | **YouTube OAuth Connection** | **FIXED & RESILIENT** | Token upsert, prototype chain, empty channel detection & error description propagation deployed |
-| **TikTok Bulk Upload & Matrix** | **INTEGRATED & VERIFIED** | Direct Post compliance, creator settings, consent declaration, mixed batch video gating & 5/5 integration tests |
+| **TikTok Bulk Upload & Matrix** | **DEPLOYED & VERIFIED** | Live on production (`app.postnexa.world/bulk-upload`); selectable Target Network & Direct Post compliance card verified |
 | **Active Stash** | `stash@{0}` | Preserved: `Office PC backup before syncing PostNexa App` (**DO NOT DROP**) |
 | **Publishing Guard** | **ENABLED** | `DISABLE_REAL_PUBLISHING="true"`, channel whitelisting active |
 | **Google OAuth Verification** | **PENDING VIDEO** | Scopes aligned (`youtube.upload`, `youtube.readonly`); recording demo video pending |
