@@ -64,15 +64,16 @@ export async function POST(req: Request) {
 
     // Validate that all media assets belong to the workspace
     const mediaIds = Array.from(new Set(items.map((i: any) => i.mediaAssetId).filter(Boolean))) as string[];
+    let mediaList: Array<{ id: string; mimeType: string; duration: number | null }> = [];
     if (mediaIds.length > 0) {
-      const media = await prisma.mediaAsset.findMany({
+      mediaList = await prisma.mediaAsset.findMany({
         where: {
           id: { in: mediaIds },
           workspaceId: session.workspaceId,
         },
-        select: { id: true },
+        select: { id: true, mimeType: true, duration: true },
       });
-      if (media.length !== mediaIds.length) {
+      if (mediaList.length !== mediaIds.length) {
         return NextResponse.json(
           { error: 'One or more media assets are invalid or do not belong to this workspace.' },
           { status: 400 }
@@ -189,9 +190,32 @@ export async function POST(req: Request) {
     // Validate TikTok Direct Post compliance before creating any bulk items
     const preparedItems: Array<{ item: any; targets: any[] }> = [];
     for (const item of itemsToCreate) {
+      const mediaItem = mediaList.find((m) => m.id === item.mediaAssetId);
+      const isVideo = !mediaItem?.mimeType || mediaItem.mimeType.startsWith('video/');
+
+      // If TikTok target is assigned to a non-video media asset, safely skip TikTok for this item so other platforms succeed
+      const safePlatformSettings = (item.platformSettings || []).filter((p: any) => {
+        if (p.platform === 'TIKTOK' && !isVideo) {
+          console.warn(`[Bulk Post] Skipping TikTok target for non-video item ${item.id} (mimeType: ${mediaItem?.mimeType})`);
+          return false;
+        }
+        return true;
+      });
+
+      if (safePlatformSettings.length === 0 && (item.platformSettings || []).length > 0) {
+        return NextResponse.json(
+          {
+            error: 'TikTok Direct Post requires video files. Non-video files cannot be scheduled to TikTok.',
+            code: 'TIKTOK_VIDEO_REQUIRED',
+          },
+          { status: 400 }
+        );
+      }
+
       const prepared = prepareAndValidatePlatformTargets({
-        platformSettings: item.platformSettings || [],
+        platformSettings: safePlatformSettings,
         masterCaption: item.masterCaption,
+        mediaAsset: mediaItem ? { mimeType: mediaItem.mimeType, duration: mediaItem.duration } : undefined,
         requireTikTokCompliance: true,
         initialPlatformStatus: 'SCHEDULED',
       });
@@ -200,7 +224,7 @@ export async function POST(req: Request) {
           {
             error:
               prepared.error ||
-              'TikTok Direct Post is not supported in Bulk Upload without explicit privacy, commercial disclosure, and user consent. Please schedule TikTok Direct Posts individually from Create Post.',
+              'TikTok Direct Post validation failed for bulk item. Please ensure privacy level and consent are provided.',
             code: prepared.errorCode,
           },
           { status: 400 }

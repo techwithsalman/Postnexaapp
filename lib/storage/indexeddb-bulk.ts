@@ -73,6 +73,7 @@ export async function saveBulkItemsToStorage(
     timezone?: string;
     scheduleGenerated?: boolean;
     selectedAccountIds?: string[];
+    tiktokSettings?: any;
   }
 ): Promise<void> {
   if (typeof window === 'undefined' || !window.indexedDB) return;
@@ -141,6 +142,7 @@ export async function loadBulkItemsFromStorage(): Promise<{
     timezone?: string;
     scheduleGenerated?: boolean;
     selectedAccountIds?: string[];
+    tiktokSettings?: any;
   };
 } | null> {
   if (typeof window === 'undefined' || !window.indexedDB) return null;

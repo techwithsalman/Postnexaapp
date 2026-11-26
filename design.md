@@ -33,6 +33,7 @@ PostNexa is an enterprise-grade multi-platform Social Media Management, Automati
 | **Active Production Worker** | `postnexa-production` | Version ID: `427a93a4-f9d6-4540-b8c9-270eb7769dac` |
 | **Production Health** | **OPERATIONAL & HEALTHY** | 100% Free Supabase PostgreSQL (`vxrlxneexwpctvhkovbk`, Seoul) via Cloudflare Hyperdrive |
 | **YouTube OAuth Connection** | **FIXED & RESILIENT** | Token upsert, prototype chain, empty channel detection & error description propagation deployed |
+| **TikTok Bulk Upload & Matrix** | **INTEGRATED & VERIFIED** | Direct Post compliance, creator settings, consent declaration, mixed batch video gating & 5/5 integration tests |
 | **Active Stash** | `stash@{0}` | Preserved: `Office PC backup before syncing PostNexa App` (**DO NOT DROP**) |
 | **Publishing Guard** | **ENABLED** | `DISABLE_REAL_PUBLISHING="true"`, channel whitelisting active |
 | **Google OAuth Verification** | **PENDING VIDEO** | Scopes aligned (`youtube.upload`, `youtube.readonly`); recording demo video pending |
@@ -464,3 +465,46 @@ User completed Google OAuth consent screen for YouTube connection, but upon retu
 - **`GET https://app.postnexa.world/api/auth/me`**: HTTP 200 OK returning user identity, workspace details, and valid CSRF token.
 - **All YouTube OAuth Callback Resilience Tests**: 4/4 passing cleanly.
 - **TypeScript Check**: `npx tsc --noEmit` passing with 0 errors.
+
+---
+
+## 20. TikTok Direct Post Integration in Bulk Upload & Automatic Schedule Matrix (Nov 26, 2026)
+
+### 1. Overview & Business Requirement
+Previously, TikTok was disabled in the Bulk Upload & Schedule Matrix UI (`/bulk-upload`) with a badge stating `"Create Post Only"`. The objective was to integrate the approved TikTok Direct Post API into the bulk uploading pipeline and schedule matrix generator, while fully satisfying all official TikTok Developer Direct Post compliance requirements:
+1. Dynamic Creator Info querying (`/api/platforms/tiktok/creator-info?accountId=...`).
+2. Granular privacy level selection (`PUBLIC_TO_EVERYONE`, `MUTUAL_FOLLOW_FRIENDS`, `FOLLOWER_OF_CREATOR`, `SELF_ONLY`).
+3. Creator-aware interaction permission settings (Comments, Duet, Stitch) with automatic disabling if prohibited by creator account settings.
+4. Commercial content disclosure with independent toggles for self-brand (`brandOrganicToggle`) and paid partnership (`brandContentToggle`), with private-visibility locking.
+5. Mandatory TikTok publishing consent declaration with required links to `Music Usage Confirmation` and `Branded Content Policy`.
+6. Mixed-batch resilience (images skip TikTok gracefully while publishing to other networks, without failing the batch).
+
+### 2. Architectural Implementation
+- **Frontend Matrix & Queue UI (`app/(dashboard)/bulk-upload/page.tsx`)**:
+  - Removed artificial platform filtering (`.filter((a: any) => a.platform !== 'TIKTOK')`) and disabled states (`isTikTokDisabled`).
+  - Added real-time creator capabilities loading hook querying `/api/platforms/tiktok/creator-info`.
+  - Added responsive TikTok Direct Post Settings card inside the Matrix Configuration panel displaying creator identity, privacy selector, interaction checkboxes, commercial disclosure, and mandatory declaration.
+  - Added pre-generation and pre-scheduling compliance checks ensuring consent and commercial settings are validated before submitting batches.
+  - Implemented queue item-level indicators displaying `Video only (skipped)` badge for images when TikTok is selected in a multi-platform batch.
+- **Backend Bulk Queue Handler (`app/api/posts/bulk/route.ts`)**:
+  - Expanded `mediaList` Prisma query to load `{ id: true, mimeType: true, duration: true }`.
+  - Added intelligent item-level validation: if an item is not a video (`!isVideo`), safely filters out TikTok from platform targets while allowing other platforms to proceed.
+  - Returns `400 TIKTOK_VIDEO_REQUIRED` only if TikTok is the sole requested target for a non-video asset.
+  - Passes complete `{ mimeType, duration }` into `prepareAndValidatePlatformTargets` with `requireTikTokCompliance: true`.
+- **Client-Side Batch Persistence (`lib/storage/indexeddb-bulk.ts`)**:
+  - Extended `PersistedBulkMetadata` schema with optional `tiktokSettings` to persist user-configured privacy, interaction, commercial disclosure, and consent states across browser refreshes and tab crashes.
+
+### 3. Verification & Compliance Evidence
+- **Integration Test Suite (`tests/tiktok-bulk-upload-integration.test.ts`)**:
+  - Test 1: Compliant TikTok bulk payload validation (`prepareAndValidatePlatformTargets`).
+  - Test 2: Non-compliant TikTok payload rejection (missing consent, missing privacy, incomplete commercial disclosure, exceeded duration, image media).
+  - Test 3: Mixed-batch media handling (video targeting TikTok + Instagram; image targeting Instagram with TikTok gracefully skipped).
+  - Test 4: Privacy level normalization for all TikTok visibility constants.
+  - Test 5: TikTok adapter publishing requirements verification.
+  - Outcome: **5/5 tests passing cleanly**.
+- **Existing Compliance Suite (`tests/tiktok-direct-post-compliance.test.ts`)**:
+  - All 5 audit compliance test groups passing cleanly with zero regression.
+- **TypeScript & Cloudflare Build**:
+  - `npx tsc --noEmit`: 0 errors.
+  - `npm run build:cloudflare`: OpenNext Worker bundled successfully into `.worker-next/index.mjs`.
+
