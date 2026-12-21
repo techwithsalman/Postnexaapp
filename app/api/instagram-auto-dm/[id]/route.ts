@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import prisma from '@/lib/prisma';
+import { decryptToken } from '@/lib/crypto';
+import { subscribeInstagramWebhooks } from '@/lib/meta-webhook-subscriptions';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
 
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
@@ -13,6 +15,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
 
     const existing = await prisma.instagramAutoDmRule.findFirst({
       where: { id: ruleId, workspaceId: session.workspaceId },
+      include: { socialAccount: { include: { token: true } } },
     });
 
     if (!existing) {
@@ -49,6 +52,13 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       },
     });
 
+    if (rule.enabled && existing.socialAccount?.token?.autoDmAccessToken) {
+      const igToken = decryptToken(existing.socialAccount.token.autoDmAccessToken);
+      if (igToken) {
+        await subscribeInstagramWebhooks({ igAccessToken: igToken }).catch(() => null);
+      }
+    }
+
     return NextResponse.json({ success: true, rule });
   } catch (error: any) {
     console.error(error);
@@ -65,6 +75,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     
     const existing = await prisma.instagramAutoDmRule.findFirst({
       where: { id: ruleId, workspaceId: session.workspaceId },
+      include: { socialAccount: { include: { token: true } } },
     });
 
     if (!existing) {

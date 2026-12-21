@@ -1,15 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'crypto';
 import prisma from '@/lib/prisma';
 import { decryptToken } from '@/lib/crypto';
 import { buildMetaGraphUrl } from '@/lib/meta-token-service';
+import { getEnv } from '@/lib/env';
+import { verifyMetaWebhookSignature } from '@/lib/meta-webhook-security';
 
 export async function GET(req: NextRequest) {
   const mode = req.nextUrl.searchParams.get('hub.mode');
   const token = req.nextUrl.searchParams.get('hub.verify_token');
   const challenge = req.nextUrl.searchParams.get('hub.challenge');
 
-  const verifyToken = process.env.META_WEBHOOK_VERIFY_TOKEN || 'social_media_os_verify';
+  const nodeEnv = getEnv('NODE_ENV') || process.env.NODE_ENV;
+  const verifyToken =
+    getEnv('META_WEBHOOK_VERIFY_TOKEN') ||
+    (nodeEnv !== 'production' ? 'social_media_os_verify' : '');
+
+  if (!verifyToken) {
+    return new NextResponse('Webhook verify token not configured', { status: 500 });
+  }
 
   if (mode === 'subscribe' && token === verifyToken) {
     return new NextResponse(challenge, { status: 200 });
@@ -22,16 +30,17 @@ export async function POST(req: NextRequest) {
   try {
     const rawBody = await req.text();
     const signature = req.headers.get('x-hub-signature-256');
-    const secret = process.env.META_APP_SECRET;
+    const secret = getEnv('META_APP_SECRET') || getEnv('FACEBOOK_APP_SECRET');
 
-    // Verify signature if secret is available
-    if (signature && secret) {
-      const hmac = crypto.createHmac('sha256', secret);
-      hmac.update(rawBody);
-      const expectedSignature = `sha256=${hmac.digest('hex')}`;
-      if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature))) {
-        return new NextResponse('Invalid signature', { status: 401 });
-      }
+    const sigCheck = verifyMetaWebhookSignature({
+      rawBody,
+      signatureHeader: signature,
+      appSecret: secret,
+      nodeEnv: getEnv('NODE_ENV') || process.env.NODE_ENV,
+      allowUnverifiedDev: getEnv('ALLOW_UNVERIFIED_DEV_WEBHOOKS') === 'true',
+    });
+    if (!sigCheck.valid) {
+      return new NextResponse(sigCheck.error || 'Invalid signature', { status: sigCheck.status });
     }
 
     let payload;

@@ -41,9 +41,14 @@ export async function POST(
     });
 
     if (!contentPost) {
-      // Try searching by platformPost ID
+      // Try searching by platformPost ID strictly scoped to the authenticated user's workspace
       const platformPost = await prisma.platformPost.findFirst({
-        where: { id: postId },
+        where: {
+          id: postId,
+          contentPost: {
+            workspaceId: session.workspaceId,
+          },
+        },
         include: {
           contentPost: {
             include: {

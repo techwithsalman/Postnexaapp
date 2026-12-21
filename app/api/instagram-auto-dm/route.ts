@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import prisma from '@/lib/prisma';
+import { decryptToken } from '@/lib/crypto';
+import { subscribeInstagramWebhooks } from '@/lib/meta-webhook-subscriptions';
 import { getEffectivePlan } from '@/lib/billing';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
 
@@ -56,7 +58,8 @@ export async function POST(req: NextRequest) {
 
     // Verify social account belongs to workspace
     const account = await prisma.socialAccount.findFirst({
-      where: { id: socialAccountId, workspaceId: session.workspaceId, platform: 'INSTAGRAM' }
+      where: { id: socialAccountId, workspaceId: session.workspaceId, platform: 'INSTAGRAM' },
+      include: { token: true },
     });
 
     console.log('[DEBUG CREATE RULE] checking account', { socialAccountId, workspaceId: session.workspaceId });
@@ -109,6 +112,13 @@ export async function POST(req: NextRequest) {
         enabled: enabled ?? true,
       },
     });
+
+    if (rule.enabled && account.token?.autoDmAccessToken) {
+      const igToken = decryptToken(account.token.autoDmAccessToken);
+      if (igToken) {
+        await subscribeInstagramWebhooks({ igAccessToken: igToken }).catch(() => null);
+      }
+    }
 
     return NextResponse.json({ success: true, rule });
   } catch (error: any) {

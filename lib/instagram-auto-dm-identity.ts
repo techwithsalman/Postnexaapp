@@ -1,0 +1,120 @@
+import { parseMetaTokenMetadata } from './meta-token-service';
+
+export type FetchLike = typeof fetch;
+
+export interface AutoDmIdentityVerificationResult {
+  verified: boolean;
+  igUserId?: string;
+  igUsername?: string;
+  errorCode?: 'IDENTITY_FETCH_FAILED' | 'IDENTITY_MISMATCH';
+}
+
+/**
+ * Fetches the authenticated Instagram identity from graph.instagram.com/v21.0/me
+ * using the Auto DM token and verifies it matches the target SocialAccount.
+ */
+export async function verifyInstagramAutoDmIdentity(options: {
+  accessToken: string;
+  expectedPlatformAccountId: string;
+  expectedUsername?: string | null;
+  fetchImpl?: FetchLike;
+}): Promise<AutoDmIdentityVerificationResult> {
+  const {
+    accessToken,
+    expectedPlatformAccountId,
+    expectedUsername,
+    fetchImpl = fetch,
+  } = options;
+
+  if (!accessToken) {
+    return { verified: false, errorCode: 'IDENTITY_FETCH_FAILED' };
+  }
+
+  try {
+    const res = await fetchImpl('https://graph.instagram.com/v21.0/me?fields=id,username', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+      },
+    });
+
+    if (!res.ok) {
+      return { verified: false, errorCode: 'IDENTITY_FETCH_FAILED' };
+    }
+
+    const data: { id?: string | number; username?: string } = await res.json().catch(() => ({}));
+    const igUserId = data.id !== undefined && data.id !== null ? String(data.id).trim() : '';
+    const igUsername = typeof data.username === 'string' ? data.username.trim() : '';
+
+    if (!igUserId) {
+      return { verified: false, errorCode: 'IDENTITY_FETCH_FAILED' };
+    }
+
+    const idMatches = igUserId === expectedPlatformAccountId;
+    const usernameMatches = Boolean(
+      igUsername &&
+        expectedUsername &&
+        igUsername.toLowerCase() === expectedUsername.trim().toLowerCase()
+    );
+
+    if (!idMatches && !usernameMatches) {
+      return { verified: false, errorCode: 'IDENTITY_MISMATCH' };
+    }
+
+    return {
+      verified: true,
+      igUserId,
+      igUsername: igUsername || undefined,
+    };
+  } catch {
+    return { verified: false, errorCode: 'IDENTITY_FETCH_FAILED' };
+  }
+}
+
+export interface WebhookCandidateAccount {
+  id: string;
+  workspaceId: string;
+  platformAccountId: string;
+  token: {
+    autoDmAccessToken: string | null;
+    scope: string | null;
+  } | null;
+}
+
+export interface WebhookAccountResolutionResult<T extends WebhookCandidateAccount> {
+  account: T | null;
+  reason: 'MATCHED' | 'NOT_FOUND' | 'AMBIGUOUS_MULTI_WORKSPACE';
+  matchCount: number;
+}
+
+/**
+ * Deterministically resolves an Instagram webhook entry.id to a single verified SocialAccount
+ * using exact ID equality (platformAccountId or stored autoDmIgUserId).
+ * Fails closed (returns null) if zero or multiple distinct accounts match.
+ */
+export function selectVerifiedWebhookAccount<T extends WebhookCandidateAccount>(
+  igAccountId: string,
+  candidates: T[]
+): WebhookAccountResolutionResult<T> {
+  if (!igAccountId) {
+    return { account: null, reason: 'NOT_FOUND', matchCount: 0 };
+  }
+
+  const matches = candidates.filter((acc) => {
+    if (!acc.token?.autoDmAccessToken) return false;
+    if (acc.platformAccountId === igAccountId) return true;
+    const meta = parseMetaTokenMetadata(acc.token.scope);
+    return meta?.autoDmIgUserId === igAccountId;
+  });
+
+  if (matches.length === 0) {
+    return { account: null, reason: 'NOT_FOUND', matchCount: 0 };
+  }
+
+  if (matches.length > 1) {
+    return { account: null, reason: 'AMBIGUOUS_MULTI_WORKSPACE', matchCount: matches.length };
+  }
+
+  return { account: matches[0], reason: 'MATCHED', matchCount: 1 };
+}

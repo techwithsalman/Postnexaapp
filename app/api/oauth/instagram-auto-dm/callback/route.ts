@@ -1,4 +1,8 @@
 import { getBaseUrl } from '@/lib/url';
+import { getEnv } from '@/lib/env';
+import { mergeMetaTokenMetadata } from '@/lib/meta-token-service';
+import { verifyInstagramAutoDmIdentity } from '@/lib/instagram-auto-dm-identity';
+import { subscribeInstagramWebhooks } from '@/lib/meta-webhook-subscriptions';
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { encryptToken } from '@/lib/crypto';
@@ -25,13 +29,37 @@ export async function GET(req: NextRequest) {
 
     const stateHash = hashToken(statePayload);
 
-    const oauthState = await prisma.metaOAuthState.findFirst({
-      where: { stateHash, userId: session.userId, workspaceId: session.workspaceId },
-      orderBy: { createdAt: 'desc' }
+    const oauthState = await prisma.metaOAuthState.findUnique({
+      where: { stateHash },
     });
 
     if (!oauthState) {
       return NextResponse.redirect(new URL('/instagram-auto-dm?error=invalid_state', getBaseUrl(req)));
+    }
+
+    if (oauthState.userId !== session.userId || oauthState.workspaceId !== session.workspaceId) {
+      return NextResponse.redirect(new URL('/instagram-auto-dm?error=unauthorized_state', getBaseUrl(req)));
+    }
+
+    if (oauthState.consumedAt) {
+      return NextResponse.redirect(new URL('/instagram-auto-dm?error=state_already_used', getBaseUrl(req)));
+    }
+
+    if (oauthState.expiresAt.getTime() <= Date.now()) {
+      return NextResponse.redirect(new URL('/instagram-auto-dm?error=state_expired', getBaseUrl(req)));
+    }
+
+    const consumeResult = await prisma.metaOAuthState.updateMany({
+      where: {
+        id: oauthState.id,
+        consumedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      data: { consumedAt: new Date() },
+    });
+
+    if (consumeResult.count !== 1) {
+      return NextResponse.redirect(new URL('/instagram-auto-dm?error=state_already_used', getBaseUrl(req)));
     }
 
     const parts = statePayload.split('_');
@@ -40,9 +68,9 @@ export async function GET(req: NextRequest) {
     }
     const targetAccountId = parts[1];
 
-    const appId = process.env.AUTO_DM_INSTAGRAM_APP_ID;
-    const appSecret = process.env.AUTO_DM_INSTAGRAM_APP_SECRET;
-    const redirectUri = process.env.AUTO_DM_INSTAGRAM_REDIRECT_URI || `${getBaseUrl(req)}/api/oauth/instagram-auto-dm/callback`;
+    const appId = getEnv('AUTO_DM_INSTAGRAM_APP_ID');
+    const appSecret = getEnv('AUTO_DM_INSTAGRAM_APP_SECRET');
+    const redirectUri = oauthState.redirectUri || getEnv('AUTO_DM_INSTAGRAM_REDIRECT_URI') || `${getBaseUrl(req)}/api/oauth/instagram-auto-dm/callback`;
 
     // Exchange short token
     const body = new URLSearchParams({
@@ -67,7 +95,6 @@ export async function GET(req: NextRequest) {
     }
 
     const shortToken = tokenData.access_token;
-    const returnedIgId = tokenData.user_id?.toString();
 
     // Exchange long token
     const longTokenUrl = new URL('https://graph.instagram.com/access_token');
@@ -86,13 +113,37 @@ export async function GET(req: NextRequest) {
     });
 
     if (existingAccount && existingAccount.token) {
+      const identity = await verifyInstagramAutoDmIdentity({
+        accessToken: finalToken,
+        expectedPlatformAccountId: existingAccount.platformAccountId,
+        expectedUsername: existingAccount.username,
+      });
+
+      if (!identity.verified || !identity.igUserId) {
+        const errParam =
+          identity.errorCode === 'IDENTITY_MISMATCH'
+            ? 'identity_mismatch'
+            : 'identity_verification_failed';
+        console.warn('[Instagram Auto DM Callback] Identity verification failed:', {
+          accountId: existingAccount.id,
+          errorCode: identity.errorCode,
+        });
+        return NextResponse.redirect(new URL(`/instagram-auto-dm?error=${errParam}`, getBaseUrl(req)));
+      }
+
+      const updatedScope = mergeMetaTokenMetadata(existingAccount.token.scope, {
+        autoDmIgUserId: identity.igUserId,
+      });
+
       await prisma.oAuthToken.update({
         where: { id: existingAccount.token.id },
-        data: { autoDmAccessToken: encryptToken(finalToken) }
+        data: {
+          autoDmAccessToken: encryptToken(finalToken),
+          scope: updatedScope,
+        }
       });
-      
-      // Optional: Verify that returnedIgId matches expected platformAccountId
-      // However, sometimes IGID != IGSID. As long as we trust the workspace/session binding, we are safe.
+
+      await subscribeInstagramWebhooks({ igAccessToken: finalToken }).catch(() => null);
       console.log('Successfully enabled Auto DM for SocialAccount:', existingAccount.id);
     } else {
       console.error('Target account not found in DB:', targetAccountId);

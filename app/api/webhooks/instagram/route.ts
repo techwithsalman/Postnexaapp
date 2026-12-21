@@ -1,15 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'crypto';
 import prisma from '@/lib/prisma';
 import { decryptToken } from '@/lib/crypto';
-import { buildMetaGraphUrl } from '@/lib/meta-token-service';
+import { getEnv } from '@/lib/env';
+import { selectVerifiedWebhookAccount } from '@/lib/instagram-auto-dm-identity';
+import { verifyMetaWebhookSignature } from '@/lib/meta-webhook-security';
 
 export async function GET(req: NextRequest) {
   const mode = req.nextUrl.searchParams.get('hub.mode');
   const token = req.nextUrl.searchParams.get('hub.verify_token');
   const challenge = req.nextUrl.searchParams.get('hub.challenge');
 
-  const verifyToken = process.env.AUTO_DM_WEBHOOK_VERIFY_TOKEN || process.env.META_WEBHOOK_VERIFY_TOKEN || 'social_media_os_verify';
+  const nodeEnv = getEnv('NODE_ENV') || process.env.NODE_ENV;
+  const verifyToken =
+    getEnv('AUTO_DM_WEBHOOK_VERIFY_TOKEN') ||
+    getEnv('META_WEBHOOK_VERIFY_TOKEN') ||
+    (nodeEnv !== 'production' ? 'social_media_os_verify' : '');
+
+  if (!verifyToken) {
+    return new NextResponse('Webhook verify token not configured', { status: 500 });
+  }
 
   if (mode === 'subscribe' && token === verifyToken) {
     return new NextResponse(challenge, { status: 200 });
@@ -24,16 +33,17 @@ export async function POST(req: NextRequest) {
     console.log('[IG_WEBHOOK] POST_RECEIVED');
     
     const signature = req.headers.get('x-hub-signature-256');
-    const secret = process.env.AUTO_DM_INSTAGRAM_APP_SECRET || process.env.META_APP_SECRET;
+    const secret = getEnv('AUTO_DM_INSTAGRAM_APP_SECRET') || getEnv('META_APP_SECRET');
 
-    // Verify signature if secret is available
-    if (signature && secret) {
-      const hmac = crypto.createHmac('sha256', secret);
-      hmac.update(rawBody);
-      const expectedSignature = `sha256=${hmac.digest('hex')}`;
-      if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature))) {
-        return new NextResponse('Invalid signature', { status: 401 });
-      }
+    const sigCheck = verifyMetaWebhookSignature({
+      rawBody,
+      signatureHeader: signature,
+      appSecret: secret,
+      nodeEnv: getEnv('NODE_ENV') || process.env.NODE_ENV,
+      allowUnverifiedDev: getEnv('ALLOW_UNVERIFIED_DEV_WEBHOOKS') === 'true',
+    });
+    if (!sigCheck.valid) {
+      return new NextResponse(sigCheck.error || 'Invalid signature', { status: sigCheck.status });
     }
 
     let payload;
@@ -67,69 +77,39 @@ export async function POST(req: NextRequest) {
 }
 
 async function resolveAccountByEntryId(igAccountId: string) {
-  let account = await prisma.socialAccount.findFirst({
-    where: { platformAccountId: igAccountId, platform: 'INSTAGRAM' },
-    include: { token: true }
+  const candidates = await prisma.socialAccount.findMany({
+    where: {
+      platform: 'INSTAGRAM',
+      status: 'CONNECTED',
+      token: {
+        is: {
+          autoDmAccessToken: { not: null },
+        },
+      },
+    },
+    select: {
+      id: true,
+      workspaceId: true,
+      platformAccountId: true,
+      token: {
+        select: {
+          autoDmAccessToken: true,
+          scope: true,
+        },
+      },
+    },
   });
 
-  if (account) {
-    console.log('[IG_WEBHOOK] DB_ACCOUNT_MATCH_BY_ENTRY_ID=true (Exact Match)');
-    return account;
+  const resolution = selectVerifiedWebhookAccount(igAccountId, candidates);
+
+  if (resolution.reason === 'AMBIGUOUS_MULTI_WORKSPACE') {
+    console.warn('[IG_WEBHOOK] AMBIGUOUS_ACCOUNT_MATCH_FAIL_CLOSED', {
+      matchCount: resolution.matchCount,
+    });
+    return null;
   }
 
-  console.log('[IG_WEBHOOK] DB_ACCOUNT_MATCH_BY_ENTRY_ID=false');
-  console.log('[IG_WEBHOOK] MEDIA_OWNER_RESOLUTION_ATTEMPT');
-
-  // Fallback: Webhook might be sending an IGSID. Fetch accounts with Auto DM tokens to resolve.
-  const activeRules = await prisma.instagramAutoDmRule.findMany({
-    where: { enabled: true },
-    include: { socialAccount: { include: { token: true } } }
-  });
-
-  const candidateAccounts = new Map();
-  for (const rule of activeRules) {
-    if (rule.socialAccount?.token?.autoDmAccessToken) {
-      candidateAccounts.set(rule.socialAccount.id, rule.socialAccount);
-    }
-  }
-
-  for (const acc of Array.from(candidateAccounts.values())) {
-    try {
-      console.log(`[IG_WEBHOOK] CANDIDATE_DB_PLATFORM_ACCOUNT_ID=${acc.platformAccountId}`);
-      if (acc.username) {
-        console.log(`[IG_WEBHOOK] CANDIDATE_DB_USERNAME=${acc.username}`);
-      }
-      const token = decryptToken(acc.token.autoDmAccessToken);
-      const res = await fetch(`https://graph.instagram.com/v21.0/me?fields=id,username&access_token=${encodeURIComponent(token)}`);
-      
-      if (!res.ok) {
-        console.log(`[IG_WEBHOOK] GRAPH_ME_CALL_FAILED status=${res.status}`);
-        continue;
-      }
-      
-      const data = await res.json();
-      console.log(`[IG_WEBHOOK] GRAPH_ME_ID=${data.id}`);
-      if (data.username) {
-        console.log(`[IG_WEBHOOK] GRAPH_ME_USERNAME=${data.username}`);
-      }
-
-      if (data.id === igAccountId) {
-        console.log('[IG_WEBHOOK] MEDIA_OWNER_RESOLUTION_SUCCESS');
-        return acc;
-      }
-
-      if (data.username && acc.username && data.username.toLowerCase() === acc.username.toLowerCase()) {
-        console.log('[IG_WEBHOOK] ACCOUNT_MATCH_BY_TOKEN_USERNAME=true');
-        return acc;
-      } else {
-        console.log('[IG_WEBHOOK] ACCOUNT_MATCH_BY_TOKEN_USERNAME=false');
-      }
-    } catch (e: any) {
-      console.log(`[IG_WEBHOOK] CANDIDATE_ERROR=${e.message}`);
-    }
-  }
-
-  return null;
+  return resolution.account;
 }
 
 async function processCommentWebhook(igAccountId: string, value: any) {
@@ -163,9 +143,10 @@ async function processCommentWebhook(igAccountId: string, value: any) {
   }
   console.log('[IG_WEBHOOK] AUTO_DM_TOKEN_PRESENT=true');
 
-  // Find active rules for this media
+  // Find active rules strictly scoped to the resolved account's workspace
   const rules = await prisma.instagramAutoDmRule.findMany({
     where: {
+      workspaceId: account.workspaceId,
       socialAccountId: account.id,
       OR: [{ mediaId: mediaId }, { mediaId: "ANY" }],
       enabled: true
@@ -198,7 +179,7 @@ async function processCommentWebhook(igAccountId: string, value: any) {
         execution = await prisma.instagramAutoDmExecution.create({
           data: {
             ruleId: rule.id,
-            workspaceId: rule.workspaceId,
+            workspaceId: account.workspaceId,
             socialAccountId: account.id,
             commentId,
             commenterId,
@@ -245,14 +226,6 @@ async function processCommentWebhook(igAccountId: string, value: any) {
 
 async function sendInstagramPrivateReply(igAccountId: string, commentId: string, rule: any, accessToken: string) {
     const url = 'https://graph.instagram.com/v21.0/me/messages';
-    
-    console.log('[IG_WEBHOOK] DM_TOKEN_FIELD=autoDmAccessToken');
-    console.log(`[IG_WEBHOOK] DM_TOKEN_DECRYPTED=${!!accessToken}`);
-    console.log(`[IG_WEBHOOK] DM_TOKEN_TYPE=${typeof accessToken}`);
-    console.log(`[IG_WEBHOOK] DM_TOKEN_LENGTH=${accessToken ? accessToken.length : 0}`);
-    console.log(`[IG_WEBHOOK] DM_TOKEN_HAS_WHITESPACE=${/\s/.test(accessToken || '')}`);
-    console.log(`[IG_WEBHOOK] DM_TOKEN_PREFIX_PRESENT=${accessToken?.startsWith('Bearer ')}`);
-    console.log(`[IG_WEBHOOK] DM_SEND_ENDPOINT=${url}`);
 
     const payload: any = {
       recipient: { comment_id: commentId },

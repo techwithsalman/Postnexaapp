@@ -1,4 +1,5 @@
 import { getBaseUrl } from '@/lib/url';
+import { getEnv } from '@/lib/env';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
@@ -20,7 +21,7 @@ export async function GET(req: NextRequest) {
     const session = await getSession();
     if (!session) return NextResponse.redirect(new URL('/login', getBaseUrl(req)));
 
-    const appId = process.env.AUTO_DM_INSTAGRAM_APP_ID;
+    const appId = getEnv('AUTO_DM_INSTAGRAM_APP_ID');
     if (!appId) return NextResponse.redirect(new URL('/instagram-auto-dm?error=missing_auto_dm_env', getBaseUrl(req)));
 
     const accountId = req.nextUrl.searchParams.get('accountId');
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest) {
     });
     if (!account) return NextResponse.redirect(new URL('/instagram-auto-dm?error=invalid_account', getBaseUrl(req)));
 
-    const redirectUri = process.env.AUTO_DM_INSTAGRAM_REDIRECT_URI || `${getBaseUrl(req)}/api/oauth/instagram-auto-dm/callback`;
+    const redirectUri = getEnv('AUTO_DM_INSTAGRAM_REDIRECT_URI') || `${getBaseUrl(req)}/api/oauth/instagram-auto-dm/callback`;
 
     const rawState = randomToken();
     const statePayload = rawState + '_' + accountId;

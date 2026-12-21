@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import prisma from './prisma';
 import type { SessionPayload } from './auth';
-import { encryptToken } from './crypto';
+import { encryptToken, decryptToken } from './crypto';
 import { getWorkspaceEntitlements } from './billing';
+import { subscribeFacebookPageWebhooks } from './meta-webhook-subscriptions';
 import {
   buildMetaGraphUrl,
   calculateTokenExpiry,
@@ -197,9 +198,9 @@ export function getMetaConfig(requireSecret: boolean, req?: any) {
   const redirectUri = getConfiguredMetaRedirectUri(req);
 
   const scopes =
-    process.env.META_SCOPES?.trim() ||
-    process.env.FACEBOOK_SCOPES?.trim() ||
-    'pages_show_list,pages_read_engagement,pages_manage_posts,public_profile';
+    getEnv('META_SCOPES') ||
+    getEnv('FACEBOOK_SCOPES') ||
+    'pages_show_list,pages_read_engagement,pages_manage_posts,pages_messaging,pages_manage_metadata,public_profile';
 
   if (!appId || !redirectUri || (requireSecret && !appSecret)) {
     throw new MetaOAuthError(
@@ -292,13 +293,15 @@ function buildTokenScopeMetadata(input: {
   scopes?: string;
   linkedFacebookPageId?: string;
   pageTasks?: string[];
+  metaUserId?: string;
 }) {
   return encodeMetaTokenMetadata({
     tokenType: 'PAGE_ACCESS_TOKEN',
     scopes: input.scopes,
     linkedFacebookPageId: input.linkedFacebookPageId,
     pageTasks: input.pageTasks,
-    loginConfigId: process.env.META_LOGIN_CONFIG_ID?.trim(),
+    loginConfigId: getEnv('META_LOGIN_CONFIG_ID') || undefined,
+    metaUserId: input.metaUserId,
   });
 }
 
@@ -400,6 +403,19 @@ export async function exchangeMetaCodeForUserToken(code: string, redirectUri: st
 }
 
 export async function discoverMetaAccounts(accessToken: string, tokenExpiresAt: Date | null, scopes?: string) {
+  let metaUserId: string | undefined;
+  try {
+    const me = await requestMetaGraph<{ id?: string }>('/me', {
+      fields: 'id',
+      access_token: accessToken,
+    });
+    if (me?.id) {
+      metaUserId = me.id;
+    }
+  } catch {
+    // Non-fatal: continue Page discovery even if /me?fields=id is unavailable
+  }
+
   const pages = await requestPaginatedMetaGraph<MetaPageApiAccount>('/me/accounts', {
     fields:
       'id,name,username,access_token,tasks,picture{url},instagram_business_account{id,username,name,profile_picture_url}',
@@ -418,6 +434,7 @@ export async function discoverMetaAccounts(accessToken: string, tokenExpiresAt: 
       scopes,
       linkedFacebookPageId: page.id,
       pageTasks: page.tasks,
+      metaUserId,
     });
 
     candidates.push({
@@ -644,6 +661,16 @@ export async function connectSelectedMetaAccounts(
         name: connectedAccount.name,
         username: connectedAccount.username,
       });
+    }
+
+    if (account.platform === 'FACEBOOK') {
+      const plainPageToken = decryptToken(account.encryptedAccessToken);
+      if (plainPageToken) {
+        await subscribeFacebookPageWebhooks({
+          pageId: account.platformAccountId,
+          pageAccessToken: plainPageToken,
+        }).catch(() => null);
+      }
     }
   }
 

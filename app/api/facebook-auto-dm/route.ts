@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import prisma from '@/lib/prisma';
+import { decryptToken } from '@/lib/crypto';
+import { subscribeFacebookPageWebhooks } from '@/lib/meta-webhook-subscriptions';
 
 export async function GET(req: NextRequest) {
   try {
@@ -59,6 +61,7 @@ export async function POST(req: NextRequest) {
 
     const socialAccount = await prisma.socialAccount.findFirst({
       where: { id: socialAccountId, workspaceId: session.workspaceId, platform: 'FACEBOOK' },
+      include: { token: true },
     });
 
     if (!socialAccount) {
@@ -81,6 +84,16 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    if (rule.enabled && socialAccount.token?.accessToken) {
+      const pageToken = decryptToken(socialAccount.token.accessToken);
+      if (pageToken) {
+        await subscribeFacebookPageWebhooks({
+          pageId: socialAccount.platformAccountId,
+          pageAccessToken: pageToken,
+        }).catch(() => null);
+      }
+    }
+
     return NextResponse.json(rule);
   } catch (error) {
     console.error('Failed to create Facebook auto DM rule:', error);
@@ -102,6 +115,22 @@ export async function PATCH(req: NextRequest) {
       where: { id, workspaceId: session.workspaceId },
       data: { enabled },
     });
+
+    if (enabled === true && rule.count > 0) {
+      const updatedRule = await prisma.facebookAutoDmRule.findFirst({
+        where: { id, workspaceId: session.workspaceId },
+        include: { socialAccount: { include: { token: true } } },
+      });
+      if (updatedRule?.socialAccount?.token?.accessToken) {
+        const pageToken = decryptToken(updatedRule.socialAccount.token.accessToken);
+        if (pageToken) {
+          await subscribeFacebookPageWebhooks({
+            pageId: updatedRule.socialAccount.platformAccountId,
+            pageAccessToken: pageToken,
+          }).catch(() => null);
+        }
+      }
+    }
 
     return NextResponse.json({ success: true, count: rule.count });
   } catch (error) {

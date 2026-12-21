@@ -1,0 +1,215 @@
+import assert from 'assert';
+import fs from 'fs';
+import path from 'path';
+import {
+  verifyInstagramAutoDmIdentity,
+  selectVerifiedWebhookAccount,
+  type WebhookCandidateAccount,
+  type FetchLike,
+} from '../lib/instagram-auto-dm-identity';
+import {
+  encodeMetaTokenMetadata,
+  mergeMetaTokenMetadata,
+  parseMetaTokenMetadata,
+} from '../lib/meta-token-service';
+
+async function runTests() {
+  let passed = 0;
+  function check(condition: boolean, label: string) {
+    assert.ok(condition, `Failed: ${label}`);
+    passed++;
+    console.log(`PASS [${passed}]: ${label}`);
+  }
+
+  const wsAScope = encodeMetaTokenMetadata({
+    tokenType: 'PAGE_ACCESS_TOKEN',
+    scopes: 'pages_show_list,instagram_basic',
+    linkedFacebookPageId: 'fb_page_1',
+    metaUserId: 'fb_user_1',
+    autoDmIgUserId: 'ig_autodm_111',
+  });
+
+  const candidates: WebhookCandidateAccount[] = [
+    {
+      id: 'acc_ws_a',
+      workspaceId: 'ws_a',
+      platformAccountId: 'ig_biz_111',
+      token: {
+        autoDmAccessToken: 'enc_token_a',
+        scope: wsAScope,
+      },
+    },
+    {
+      id: 'acc_ws_b',
+      workspaceId: 'ws_b',
+      platformAccountId: 'ig_biz_222',
+      token: {
+        autoDmAccessToken: 'enc_token_b',
+        scope: null,
+      },
+    },
+  ];
+
+  // 1. Unknown incoming Instagram ID -> fail closed (NOT_FOUND)
+  {
+    const res = selectVerifiedWebhookAccount('ig_unknown_999', candidates);
+    check(res.account === null && res.reason === 'NOT_FOUND', 'Unknown incoming IG ID resolves to null');
+  }
+
+  // 2. Exact platformAccountId match
+  {
+    const res = selectVerifiedWebhookAccount('ig_biz_222', candidates);
+    check(
+      res.account?.id === 'acc_ws_b' && res.account.workspaceId === 'ws_b' && res.reason === 'MATCHED',
+      'Exact platformAccountId match resolves the correct workspace account'
+    );
+  }
+
+  // 3. Exact stored autoDmIgUserId match
+  {
+    const res = selectVerifiedWebhookAccount('ig_autodm_111', candidates);
+    check(
+      res.account?.id === 'acc_ws_a' && res.account.workspaceId === 'ws_a' && res.reason === 'MATCHED',
+      'Exact stored autoDmIgUserId match resolves the correct workspace account'
+    );
+  }
+
+  // 4. Duplicate matching accounts across different workspaces -> fail closed
+  {
+    const duplicateCandidates: WebhookCandidateAccount[] = [
+      ...candidates,
+      {
+        id: 'acc_ws_c_dup',
+        workspaceId: 'ws_c',
+        platformAccountId: 'ig_biz_222',
+        token: {
+          autoDmAccessToken: 'enc_token_c',
+          scope: null,
+        },
+      },
+    ];
+    const res = selectVerifiedWebhookAccount('ig_biz_222', duplicateCandidates);
+    check(
+      res.account === null && res.reason === 'AMBIGUOUS_MULTI_WORKSPACE' && res.matchCount === 2,
+      'Duplicate matching accounts across workspaces fail closed without fanning out'
+    );
+  }
+
+  // 5. Account without autoDmAccessToken is never resolved
+  {
+    const noTokenCandidates: WebhookCandidateAccount[] = [
+      {
+        id: 'acc_no_token',
+        workspaceId: 'ws_x',
+        platformAccountId: 'ig_biz_555',
+        token: { autoDmAccessToken: null, scope: null },
+      },
+    ];
+    const res = selectVerifiedWebhookAccount('ig_biz_555', noTokenCandidates);
+    check(res.account === null && res.reason === 'NOT_FOUND', 'Account without autoDmAccessToken is rejected');
+  }
+
+  // 6. OAuth identity verification: rejects mismatched Instagram account
+  {
+    const mockFetchMismatch: FetchLike = async () =>
+      new Response(JSON.stringify({ id: '999999', username: 'attacker_ig' }), { status: 200 });
+
+    const result = await verifyInstagramAutoDmIdentity({
+      accessToken: 'ig_token_test',
+      expectedPlatformAccountId: '111111',
+      expectedUsername: 'victim_ig',
+      fetchImpl: mockFetchMismatch,
+    });
+    check(
+      !result.verified && result.errorCode === 'IDENTITY_MISMATCH',
+      'OAuth identity verification rejects mismatched Instagram ID and username'
+    );
+  }
+
+  // 7. OAuth identity verification: rejects failed /me lookup
+  {
+    const mockFetchFail: FetchLike = async () =>
+      new Response(JSON.stringify({ error: { message: 'Invalid token' } }), { status: 401 });
+
+    const result = await verifyInstagramAutoDmIdentity({
+      accessToken: 'ig_token_bad',
+      expectedPlatformAccountId: '111111',
+      expectedUsername: 'victim_ig',
+      fetchImpl: mockFetchFail,
+    });
+    check(
+      !result.verified && result.errorCode === 'IDENTITY_FETCH_FAILED',
+      'OAuth identity verification fails closed when /me lookup fails'
+    );
+  }
+
+  // 8. OAuth identity verification: accepts verified identity & preserves existing metadata
+  {
+    const mockFetchMatch: FetchLike = async (_input, init) => {
+      const auth = (init?.headers as Record<string, string>)?.Authorization;
+      check(auth === 'Bearer ig_token_good', 'Identity fetch sends token via Authorization Bearer header');
+      return new Response(JSON.stringify({ id: 'ig_autodm_111', username: 'Victim_IG' }), { status: 200 });
+    };
+
+    const result = await verifyInstagramAutoDmIdentity({
+      accessToken: 'ig_token_good',
+      expectedPlatformAccountId: 'ig_biz_111',
+      expectedUsername: 'victim_ig',
+      fetchImpl: mockFetchMatch,
+    });
+    check(
+      result.verified && result.igUserId === 'ig_autodm_111',
+      'OAuth identity verification accepts verified username match when ID differs (IGSID vs IGID)'
+    );
+
+    const merged = mergeMetaTokenMetadata(wsAScope, { autoDmIgUserId: 'ig_autodm_new' });
+    const parsed = parseMetaTokenMetadata(merged);
+    check(
+      parsed?.metaUserId === 'fb_user_1' &&
+        parsed?.linkedFacebookPageId === 'fb_page_1' &&
+        parsed?.autoDmIgUserId === 'ig_autodm_new',
+      'mergeMetaTokenMetadata updates autoDmIgUserId while preserving existing metadata'
+    );
+
+    const mergedPlain = mergeMetaTokenMetadata('instagram_business_basic,instagram_business_content_publish', {
+      autoDmIgUserId: 'ig_login_888',
+    });
+    const parsedPlain = parseMetaTokenMetadata(mergedPlain);
+    check(
+      parsedPlain?.scopes === 'instagram_business_basic,instagram_business_content_publish' &&
+        parsedPlain?.autoDmIgUserId === 'ig_login_888',
+      'mergeMetaTokenMetadata preserves plain string scopes when wrapping into JSON metadata'
+    );
+  }
+
+  // 9. Structural verification of webhook & OAuth callback handlers
+  {
+    const root = path.join(__dirname, '..');
+    const igWebhook = fs.readFileSync(path.join(root, 'app/api/webhooks/instagram/route.ts'), 'utf8');
+    check(
+      !igWebhook.includes('graph.instagram.com/v21.0/me?fields=id,username') &&
+        !igWebhook.includes('ACCOUNT_MATCH_BY_TOKEN_USERNAME') &&
+        igWebhook.includes('selectVerifiedWebhookAccount') &&
+        igWebhook.includes('workspaceId: account.workspaceId'),
+      'Instagram webhook removed /me cross-workspace loop & username match and enforces workspace scoping'
+    );
+
+    const igCallback = fs.readFileSync(
+      path.join(root, 'app/api/oauth/instagram-auto-dm/callback/route.ts'),
+      'utf8'
+    );
+    check(
+      igCallback.includes('verifyInstagramAutoDmIdentity') &&
+        igCallback.includes('mergeMetaTokenMetadata') &&
+        igCallback.includes('identity_mismatch'),
+      'Instagram Auto DM OAuth callback enforces identity verification before saving token'
+    );
+  }
+
+  console.log(`\nAll ${passed} Instagram webhook tenant-isolation tests passed.`);
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

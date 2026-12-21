@@ -12,11 +12,13 @@ export type MetaPlatform = 'FACEBOOK' | 'INSTAGRAM';
 
 export interface MetaTokenMetadata {
   provider: 'META';
-  tokenType: 'PAGE_ACCESS_TOKEN';
+  tokenType: 'PAGE_ACCESS_TOKEN' | 'INSTAGRAM_USER_TOKEN';
   scopes?: string;
   linkedFacebookPageId?: string;
   pageTasks?: string[];
   loginConfigId?: string;
+  metaUserId?: string;
+  autoDmIgUserId?: string;
 }
 
 export function isRealApiMode() {
@@ -94,6 +96,32 @@ export function parseMetaTokenMetadata(scope?: string | null): MetaTokenMetadata
   }
 
   return null;
+}
+
+/**
+ * Merges updates into existing OAuthToken.scope JSON metadata without overwriting unrelated fields.
+ * If existingScope is a plain scope string (e.g. from Instagram Login), it is preserved in `scopes`.
+ */
+export function mergeMetaTokenMetadata(
+  existingScope: string | null | undefined,
+  updates: Partial<Omit<MetaTokenMetadata, 'provider'>>,
+  defaultTokenType: MetaTokenMetadata['tokenType'] = 'INSTAGRAM_USER_TOKEN'
+): string {
+  const existing = parseMetaTokenMetadata(existingScope);
+  if (existing) {
+    return JSON.stringify({
+      ...existing,
+      ...updates,
+      provider: 'META',
+    } satisfies MetaTokenMetadata);
+  }
+
+  return JSON.stringify({
+    provider: 'META',
+    tokenType: updates.tokenType || defaultTokenType,
+    ...(existingScope ? { scopes: existingScope } : {}),
+    ...updates,
+  } satisfies MetaTokenMetadata);
 }
 
 export function calculateTokenExpiry(expiresIn?: number | null) {
