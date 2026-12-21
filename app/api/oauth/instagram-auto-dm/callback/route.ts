@@ -1,7 +1,10 @@
 import { getBaseUrl } from '@/lib/url';
 import { getEnv } from '@/lib/env';
 import { mergeMetaTokenMetadata } from '@/lib/meta-token-service';
-import { verifyInstagramAutoDmIdentity } from '@/lib/instagram-auto-dm-identity';
+import {
+  getInstagramAutoDmCredentials,
+  verifyInstagramAutoDmIdentity,
+} from '@/lib/instagram-auto-dm-identity';
 import { subscribeInstagramWebhooks } from '@/lib/meta-webhook-subscriptions';
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
@@ -68,8 +71,10 @@ export async function GET(req: NextRequest) {
     }
     const targetAccountId = parts[1];
 
-    const appId = getEnv('AUTO_DM_INSTAGRAM_APP_ID');
-    const appSecret = getEnv('AUTO_DM_INSTAGRAM_APP_SECRET');
+    const { appId, appSecret } = getInstagramAutoDmCredentials();
+    if (!appId || !appSecret) {
+      return NextResponse.redirect(new URL('/instagram-auto-dm?error=missing_auto_dm_env', getBaseUrl(req)));
+    }
     const redirectUri = oauthState.redirectUri || getEnv('AUTO_DM_INSTAGRAM_REDIRECT_URI') || `${getBaseUrl(req)}/api/oauth/instagram-auto-dm/callback`;
 
     // Exchange short token

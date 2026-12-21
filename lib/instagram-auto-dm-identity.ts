@@ -1,4 +1,21 @@
+import { getEnv } from './env';
 import { parseMetaTokenMetadata } from './meta-token-service';
+
+export interface InstagramAutoDmCredentials {
+  appId: string;
+  appSecret: string;
+}
+
+/**
+ * Resolves Instagram Auto DM OAuth credentials, preferring dedicated AUTO_DM_INSTAGRAM_*
+ * variables and falling back to INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET.
+ */
+export function getInstagramAutoDmCredentials(): InstagramAutoDmCredentials {
+  return {
+    appId: getEnv('AUTO_DM_INSTAGRAM_APP_ID') || getEnv('INSTAGRAM_APP_ID'),
+    appSecret: getEnv('AUTO_DM_INSTAGRAM_APP_SECRET') || getEnv('INSTAGRAM_APP_SECRET'),
+  };
+}
 
 export type FetchLike = typeof fetch;
 

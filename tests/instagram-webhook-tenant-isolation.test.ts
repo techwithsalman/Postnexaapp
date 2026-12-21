@@ -2,6 +2,7 @@ import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
 import {
+  getInstagramAutoDmCredentials,
   verifyInstagramAutoDmIdentity,
   selectVerifiedWebhookAccount,
   type WebhookCandidateAccount,
@@ -201,9 +202,54 @@ async function runTests() {
     check(
       igCallback.includes('verifyInstagramAutoDmIdentity') &&
         igCallback.includes('mergeMetaTokenMetadata') &&
+        igCallback.includes('getInstagramAutoDmCredentials') &&
         igCallback.includes('identity_mismatch'),
       'Instagram Auto DM OAuth callback enforces identity verification before saving token'
     );
+
+    const igConnect = fs.readFileSync(
+      path.join(root, 'app/api/oauth/instagram-auto-dm/connect/route.ts'),
+      'utf8'
+    );
+    check(
+      igConnect.includes('getInstagramAutoDmCredentials'),
+      'Instagram Auto DM OAuth connect uses getInstagramAutoDmCredentials()'
+    );
+  }
+
+  // 10. Auto DM credential resolution: dedicated AUTO_DM_INSTAGRAM_* vs INSTAGRAM_APP_* fallback
+  {
+    const prevEnv = {
+      AUTO_DM_INSTAGRAM_APP_ID: process.env.AUTO_DM_INSTAGRAM_APP_ID,
+      AUTO_DM_INSTAGRAM_APP_SECRET: process.env.AUTO_DM_INSTAGRAM_APP_SECRET,
+      INSTAGRAM_APP_ID: process.env.INSTAGRAM_APP_ID,
+      INSTAGRAM_APP_SECRET: process.env.INSTAGRAM_APP_SECRET,
+    };
+    try {
+      process.env.AUTO_DM_INSTAGRAM_APP_ID = 'dedicated_id';
+      process.env.AUTO_DM_INSTAGRAM_APP_SECRET = 'dedicated_secret';
+      process.env.INSTAGRAM_APP_ID = 'fallback_id';
+      process.env.INSTAGRAM_APP_SECRET = 'fallback_secret';
+
+      const dedicated = getInstagramAutoDmCredentials();
+      check(
+        dedicated.appId === 'dedicated_id' && dedicated.appSecret === 'dedicated_secret',
+        'getInstagramAutoDmCredentials() prefers AUTO_DM_INSTAGRAM_* when set'
+      );
+
+      delete process.env.AUTO_DM_INSTAGRAM_APP_ID;
+      delete process.env.AUTO_DM_INSTAGRAM_APP_SECRET;
+      const fallback = getInstagramAutoDmCredentials();
+      check(
+        fallback.appId === 'fallback_id' && fallback.appSecret === 'fallback_secret',
+        'getInstagramAutoDmCredentials() falls back to INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET'
+      );
+    } finally {
+      Object.entries(prevEnv).forEach(([k, v]) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      });
+    }
   }
 
   console.log(`\nAll ${passed} Instagram webhook tenant-isolation tests passed.`);

@@ -1,5 +1,6 @@
 import { getBaseUrl } from '@/lib/url';
 import { getEnv } from '@/lib/env';
+import { getInstagramAutoDmCredentials } from '@/lib/instagram-auto-dm-identity';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import { checkPlanLimit, PlanLimitError, createPlanLimitResponse } from '@/lib/billing/plan-limits';
@@ -21,7 +22,7 @@ export async function GET(req: NextRequest) {
     const session = await getSession();
     if (!session) return NextResponse.redirect(new URL('/login', getBaseUrl(req)));
 
-    const appId = getEnv('AUTO_DM_INSTAGRAM_APP_ID');
+    const { appId } = getInstagramAutoDmCredentials();
     if (!appId) return NextResponse.redirect(new URL('/instagram-auto-dm?error=missing_auto_dm_env', getBaseUrl(req)));
 
     const accountId = req.nextUrl.searchParams.get('accountId');
