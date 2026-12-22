@@ -33,15 +33,41 @@ export async function POST(req: NextRequest) {
     console.log('[IG_WEBHOOK] POST_RECEIVED');
     
     const signature = req.headers.get('x-hub-signature-256');
-    const secret = getEnv('AUTO_DM_INSTAGRAM_APP_SECRET') || getEnv('META_APP_SECRET');
+    const candidateSecrets = Array.from(
+      new Set(
+        [
+          getEnv('AUTO_DM_INSTAGRAM_APP_SECRET'),
+          getEnv('INSTAGRAM_APP_SECRET'),
+          getEnv('META_APP_SECRET'),
+        ].filter(Boolean)
+      )
+    );
+    const nodeEnv = getEnv('NODE_ENV') || process.env.NODE_ENV;
+    const allowUnverifiedDev = getEnv('ALLOW_UNVERIFIED_DEV_WEBHOOKS') === 'true';
 
-    const sigCheck = verifyMetaWebhookSignature({
+    let sigCheck = verifyMetaWebhookSignature({
       rawBody,
       signatureHeader: signature,
-      appSecret: secret,
-      nodeEnv: getEnv('NODE_ENV') || process.env.NODE_ENV,
-      allowUnverifiedDev: getEnv('ALLOW_UNVERIFIED_DEV_WEBHOOKS') === 'true',
+      appSecret: candidateSecrets[0],
+      nodeEnv,
+      allowUnverifiedDev,
     });
+
+    if (!sigCheck.valid && candidateSecrets.length > 1) {
+      for (const candidateSecret of candidateSecrets.slice(1)) {
+        const nextCheck = verifyMetaWebhookSignature({
+          rawBody,
+          signatureHeader: signature,
+          appSecret: candidateSecret,
+          nodeEnv,
+          allowUnverifiedDev,
+        });
+        if (nextCheck.valid) {
+          sigCheck = nextCheck;
+          break;
+        }
+      }
+    }
     if (!sigCheck.valid) {
       return new NextResponse(sigCheck.error || 'Invalid signature', { status: sigCheck.status });
     }

@@ -64,6 +64,48 @@ export function verifyMetaWebhookSignature(options: {
   return { valid: true, status: 200 };
 }
 
+export interface FacebookWebhookCandidate {
+  id: string;
+  workspaceId: string;
+  platformAccountId: string;
+  token: {
+    accessToken: string | null;
+  } | null;
+}
+
+export interface FacebookWebhookResolution<T extends FacebookWebhookCandidate> {
+  account: T | null;
+  reason: 'MATCHED' | 'NOT_FOUND' | 'AMBIGUOUS_MULTI_WORKSPACE';
+  matchCount: number;
+}
+
+/**
+ * Deterministically resolves a Facebook Page webhook entry.id to a single CONNECTED
+ * Facebook SocialAccount with a valid accessToken. Fails closed on 0 or >1 matches.
+ */
+export function selectVerifiedFacebookWebhookAccount<T extends FacebookWebhookCandidate>(
+  pageId: string,
+  candidates: T[]
+): FacebookWebhookResolution<T> {
+  if (!pageId) {
+    return { account: null, reason: 'NOT_FOUND', matchCount: 0 };
+  }
+
+  const matches = candidates.filter(
+    (acc) => acc.platformAccountId === pageId && Boolean(acc.token?.accessToken)
+  );
+
+  if (matches.length === 0) {
+    return { account: null, reason: 'NOT_FOUND', matchCount: 0 };
+  }
+
+  if (matches.length > 1) {
+    return { account: null, reason: 'AMBIGUOUS_MULTI_WORKSPACE', matchCount: matches.length };
+  }
+
+  return { account: matches[0], reason: 'MATCHED', matchCount: 1 };
+}
+
 export interface MetaSignedRequestPayload {
   user_id: string;
   algorithm?: string;

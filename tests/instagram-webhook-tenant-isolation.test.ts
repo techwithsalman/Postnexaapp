@@ -191,8 +191,9 @@ async function runTests() {
       !igWebhook.includes('graph.instagram.com/v21.0/me?fields=id,username') &&
         !igWebhook.includes('ACCOUNT_MATCH_BY_TOKEN_USERNAME') &&
         igWebhook.includes('selectVerifiedWebhookAccount') &&
-        igWebhook.includes('workspaceId: account.workspaceId'),
-      'Instagram webhook removed /me cross-workspace loop & username match and enforces workspace scoping'
+        igWebhook.includes('workspaceId: account.workspaceId') &&
+        igWebhook.includes("getEnv('INSTAGRAM_APP_SECRET')"),
+      'Instagram webhook removed /me cross-workspace loop & username match, enforces workspace scoping, and checks INSTAGRAM_APP_SECRET'
     );
 
     const igCallback = fs.readFileSync(

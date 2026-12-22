@@ -5,6 +5,7 @@ import path from 'path';
 import {
   verifyMetaWebhookSignature,
   parseAndVerifyMetaSignedRequest,
+  selectVerifiedFacebookWebhookAccount,
 } from '../lib/meta-webhook-security';
 
 function makeSignedRequest(payload: Record<string, unknown>, secret: string): string {
@@ -154,6 +155,39 @@ function runTests() {
     refreshStatus.includes('workspaceId: session.workspaceId') &&
       /contentPost:\s*\{\s*workspaceId:\s*session\.workspaceId/.test(refreshStatus),
     'refresh-status scopes platformPost fallback to session.workspaceId'
+  );
+
+  // 4. Facebook Webhook Account Resolution & Tenant Isolation
+  const fbSingle = selectVerifiedFacebookWebhookAccount('page_1', [
+    { id: 'fb1', workspaceId: 'ws1', platformAccountId: 'page_1', token: { accessToken: 'enc1' } },
+  ]);
+  check(
+    fbSingle.reason === 'MATCHED' && fbSingle.account?.id === 'fb1',
+    'Facebook webhook resolves single matching CONNECTED Page'
+  );
+
+  const fbDup = selectVerifiedFacebookWebhookAccount('page_1', [
+    { id: 'fb1', workspaceId: 'ws1', platformAccountId: 'page_1', token: { accessToken: 'enc1' } },
+    { id: 'fb2', workspaceId: 'ws2', platformAccountId: 'page_1', token: { accessToken: 'enc2' } },
+  ]);
+  check(
+    fbDup.reason === 'AMBIGUOUS_MULTI_WORKSPACE' && fbDup.account === null && fbDup.matchCount === 2,
+    'Facebook webhook fails closed when same Page is connected across multiple workspaces'
+  );
+
+  const fbNoToken = selectVerifiedFacebookWebhookAccount('page_1', [
+    { id: 'fb1', workspaceId: 'ws1', platformAccountId: 'page_1', token: { accessToken: null } },
+  ]);
+  check(
+    fbNoToken.reason === 'NOT_FOUND' && fbNoToken.account === null,
+    'Facebook webhook rejects Page without accessToken'
+  );
+
+  check(
+    fbWebhook.includes('selectVerifiedFacebookWebhookAccount') &&
+      fbWebhook.includes('workspaceId: account.workspaceId') &&
+      fbWebhook.includes("err?.code === 'P2002'"),
+    'Facebook webhook route uses fail-closed resolution, workspace scoping, and atomic P2002 idempotency'
   );
 
   console.log(`\nAll ${passed} Meta compliance & security tests passed.`);

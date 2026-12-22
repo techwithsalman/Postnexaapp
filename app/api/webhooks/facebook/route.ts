@@ -3,7 +3,10 @@ import prisma from '@/lib/prisma';
 import { decryptToken } from '@/lib/crypto';
 import { buildMetaGraphUrl } from '@/lib/meta-token-service';
 import { getEnv } from '@/lib/env';
-import { verifyMetaWebhookSignature } from '@/lib/meta-webhook-security';
+import {
+  selectVerifiedFacebookWebhookAccount,
+  verifyMetaWebhookSignature,
+} from '@/lib/meta-webhook-security';
 
 export async function GET(req: NextRequest) {
   const mode = req.nextUrl.searchParams.get('hub.mode');
@@ -87,17 +90,37 @@ async function processCommentWebhook(pageId: string, value: any) {
   // Do not reply to self
   if (commenterId === pageId) return;
 
-  // Find social account
-  const account = await prisma.socialAccount.findFirst({
-    where: { platformAccountId: pageId, platform: 'FACEBOOK' },
-    include: { token: true }
+  // Find all CONNECTED Facebook accounts matching pageId and fail closed if ambiguous
+  const candidates = await prisma.socialAccount.findMany({
+    where: {
+      platformAccountId: pageId,
+      platform: 'FACEBOOK',
+      status: 'CONNECTED',
+      token: { is: { accessToken: { not: '' } } },
+    },
+    select: {
+      id: true,
+      workspaceId: true,
+      platformAccountId: true,
+      token: { select: { accessToken: true } },
+    },
   });
 
-  if (!account || !account.token || !account.token.accessToken) return;
+  const resolution = selectVerifiedFacebookWebhookAccount(pageId, candidates);
+  if (resolution.reason === 'AMBIGUOUS_MULTI_WORKSPACE') {
+    console.warn('[FB_AUTO_DM] AMBIGUOUS_PAGE_MATCH_FAIL_CLOSED', {
+      matchCount: resolution.matchCount,
+    });
+    return;
+  }
 
-  // Find active rules for this post
+  const account = resolution.account;
+  if (!account || !account.token?.accessToken) return;
+
+  // Find active rules strictly scoped to the resolved account's workspace
   const rules = await prisma.facebookAutoDmRule.findMany({
     where: {
+      workspaceId: account.workspaceId,
       socialAccountId: account.id,
       OR: [{ postId: postId }, { postId: "ANY" }],
       enabled: true
@@ -117,25 +140,26 @@ async function processCommentWebhook(pageId: string, value: any) {
     }
 
     if (isMatch) {
-      // Check idempotency
-      const existing = await prisma.facebookAutoDmExecution.findUnique({
-        where: { ruleId_commentId: { ruleId: rule.id, commentId } }
-      });
-
-      if (existing) continue;
-
-      // Create pending execution
-      const execution = await prisma.facebookAutoDmExecution.create({
-        data: {
-          ruleId: rule.id,
-          workspaceId: rule.workspaceId,
-          socialAccountId: account.id,
-          commentId,
-          commenterId,
-          commentText: message,
-          status: 'PENDING'
+      // Create pending execution atomically; skip on P2002 duplicate constraint
+      let execution;
+      try {
+        execution = await prisma.facebookAutoDmExecution.create({
+          data: {
+            ruleId: rule.id,
+            workspaceId: account.workspaceId,
+            socialAccountId: account.id,
+            commentId,
+            commenterId,
+            commentText: message,
+            status: 'PENDING'
+          }
+        });
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          return;
         }
-      });
+        throw err;
+      }
 
       // Send the DM
       try {
