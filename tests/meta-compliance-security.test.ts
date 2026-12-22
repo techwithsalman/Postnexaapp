@@ -7,6 +7,7 @@ import {
   parseAndVerifyMetaSignedRequest,
   selectVerifiedFacebookWebhookAccount,
 } from '../lib/meta-webhook-security';
+import { isAuthorizedMetaLiveAccount } from '../lib/meta-publishing-guard';
 
 function makeSignedRequest(payload: Record<string, unknown>, secret: string): string {
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -188,6 +189,64 @@ function runTests() {
       fbWebhook.includes('workspaceId: account.workspaceId') &&
       fbWebhook.includes("err?.code === 'P2002'"),
     'Facebook webhook route uses fail-closed resolution, workspace scoping, and atomic P2002 idempotency'
+  );
+
+  // 5. ID-Pinned Meta Publishing Guard Tests
+  const disabledEnv = {
+    ALLOW_META_LIVE_PUBLISH: 'false',
+    FACEBOOK_LIVE_ACCOUNT_ID: '1372935139232832',
+    INSTAGRAM_LIVE_ACCOUNT_ID: '28899753056351501',
+  };
+  check(
+    !isAuthorizedMetaLiveAccount(
+      { platform: 'FACEBOOK', platformAccountId: '1372935139232832', name: 'Digital Vibes Hub' },
+      disabledEnv
+    ) &&
+      !isAuthorizedMetaLiveAccount(
+        { platform: 'INSTAGRAM', platformAccountId: '28899753056351501', username: 'postnexa.online' },
+        disabledEnv
+      ),
+    'Meta publishing guard blocks even test accounts when ALLOW_META_LIVE_PUBLISH is false'
+  );
+
+  const controlledEnv = {
+    ALLOW_META_LIVE_PUBLISH: 'true',
+    FACEBOOK_LIVE_ACCOUNT_ID: '1372935139232832',
+    FACEBOOK_LIVE_PAGE_NAME: 'Digital Vibes Hub',
+    INSTAGRAM_LIVE_ACCOUNT_ID: '28899753056351501',
+    INSTAGRAM_LIVE_USERNAME: 'postnexa.online',
+  };
+  check(
+    isAuthorizedMetaLiveAccount(
+      { platform: 'FACEBOOK', platformAccountId: '1372935139232832', name: 'Digital Vibes Hub' },
+      controlledEnv
+    ) &&
+      isAuthorizedMetaLiveAccount(
+        { platform: 'INSTAGRAM', platformAccountId: '28899753056351501', username: 'postnexa.online' },
+        controlledEnv
+      ),
+    'Meta publishing guard allows pinned test FB Page and IG account when ALLOW_META_LIVE_PUBLISH is true'
+  );
+
+  check(
+    !isAuthorizedMetaLiveAccount(
+      { platform: 'FACEBOOK', platformAccountId: '9999999999999999', name: 'Digital Vibes Hub' },
+      controlledEnv
+    ) &&
+      !isAuthorizedMetaLiveAccount(
+        { platform: 'INSTAGRAM', platformAccountId: '8888888888888888', username: 'postnexa.online' },
+        controlledEnv
+      ),
+    'Meta publishing guard blocks non-test customer accounts even with matching Page name or username'
+  );
+
+  const wranglerProd = fs.readFileSync(path.join(root, 'wrangler.production.jsonc'), 'utf8');
+  check(
+    wranglerProd.includes('"FACEBOOK_LIVE_ACCOUNT_ID": "1372935139232832"') &&
+      wranglerProd.includes('"INSTAGRAM_LIVE_ACCOUNT_ID": "28899753056351501"') &&
+      wranglerProd.includes('"DISABLE_REAL_PUBLISHING": "true"') &&
+      wranglerProd.includes('"ALLOW_META_LIVE_PUBLISH": "false"'),
+    'wrangler.production.jsonc pins test account IDs while preserving DISABLE_REAL_PUBLISHING=true and ALLOW_META_LIVE_PUBLISH=false'
   );
 
   console.log(`\nAll ${passed} Meta compliance & security tests passed.`);

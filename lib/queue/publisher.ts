@@ -6,6 +6,7 @@ import { resolveMediaAccessUrl } from '../storage/r2';
 import { safeCleanupMediaAsset } from '../storage/r2-cleanup';
 import { refreshTikTokToken } from '../tiktok-oauth';
 import { getEnv } from '../env';
+import { isAuthorizedMetaLiveAccount } from '../meta-publishing-guard';
 import {
   assertMetaAccountTokenUsable,
   isLikelyMetaTokenError,
@@ -881,58 +882,18 @@ export class PublishingEngine {
             (demoAccountId && (currentPlatformId === demoAccountId || currentDbAccountId === demoAccountId))
           );
 
-        // 2. Controlled Instagram Live Publishing:
-        // Real publishing is ONLY permitted for Instagram when ALLOW_INSTAGRAM_LIVE_PUBLISH === 'true'
-        // or ALLOW_META_LIVE_PUBLISH === 'true'
-        // matching INSTAGRAM_LIVE_USERNAME (defaults to 'postnexa.online') or INSTAGRAM_LIVE_ACCOUNT_ID.
-        const isInstagram = pPost.platform === 'INSTAGRAM';
-        const isInstagramLiveEnabled =
-          getEnv('ALLOW_INSTAGRAM_LIVE_PUBLISH') === 'true' ||
-          getEnv('ALLOW_META_LIVE_PUBLISH') === 'true';
-
-        const adminIgUsername = (getEnv('INSTAGRAM_LIVE_USERNAME') || 'postnexa.online')
-          .trim()
-          .toLowerCase()
-          .replace(/^@/, '');
-        const adminIgAccountId = getEnv('INSTAGRAM_LIVE_ACCOUNT_ID').trim();
-
+        // 2 & 3. Controlled Instagram & Facebook Live Publishing (strictly ID-pinned when *_LIVE_ACCOUNT_ID is set)
+        const metaGuardInput = {
+          platform: pPost.platform,
+          platformAccountId: currentPlatformId,
+          dbAccountId: currentDbAccountId,
+          username: pPost.socialAccount.username,
+          name: pPost.socialAccount.name,
+        };
         const isAuthorizedInstagramLiveAccount =
-          isInstagramLiveEnabled &&
-          isInstagram &&
-          Boolean(
-            (!adminIgUsername && !adminIgAccountId) ||
-            (adminIgUsername && (currentUsername === adminIgUsername || currentUsername === `@${adminIgUsername}`)) ||
-            (adminIgAccountId && (currentPlatformId === adminIgAccountId || currentDbAccountId === adminIgAccountId))
-          );
-
-        // 3. Controlled Facebook Live Publishing:
-        // Real publishing is ONLY permitted for Facebook when ALLOW_FACEBOOK_LIVE_PUBLISH === 'true'
-        // or ALLOW_META_LIVE_PUBLISH === 'true'
-        // matching FACEBOOK_LIVE_PAGE_NAME (defaults to 'Digital Vibes Hub') or FACEBOOK_LIVE_USERNAME
-        // or FACEBOOK_LIVE_ACCOUNT_ID / PAGE_ID.
-        const isFacebook = pPost.platform === 'FACEBOOK';
-        const isFacebookLiveEnabled =
-          getEnv('ALLOW_FACEBOOK_LIVE_PUBLISH') === 'true' ||
-          getEnv('ALLOW_META_LIVE_PUBLISH') === 'true';
-
-        const adminFbPageName = (getEnv('FACEBOOK_LIVE_PAGE_NAME') || 'digital vibes hub')
-          .trim()
-          .toLowerCase();
-        const adminFbUsername = getEnv('FACEBOOK_LIVE_USERNAME')
-          .trim()
-          .toLowerCase()
-          .replace(/^@/, '');
-        const adminFbAccountId = (getEnv('FACEBOOK_LIVE_ACCOUNT_ID') || getEnv('FACEBOOK_LIVE_PAGE_ID')).trim();
-
+          pPost.platform === 'INSTAGRAM' && isAuthorizedMetaLiveAccount(metaGuardInput);
         const isAuthorizedFacebookLiveAccount =
-          isFacebookLiveEnabled &&
-          isFacebook &&
-          Boolean(
-            (!adminFbPageName && !adminFbUsername && !adminFbAccountId) ||
-            (adminFbPageName && currentAccountName === adminFbPageName) ||
-            (adminFbUsername && currentUsername === adminFbUsername) ||
-            (adminFbAccountId && (currentPlatformId === adminFbAccountId || currentDbAccountId === adminFbAccountId))
-          );
+          pPost.platform === 'FACEBOOK' && isAuthorizedMetaLiveAccount(metaGuardInput);
 
         // 4. Controlled YouTube Live Publishing:
         // Real publishing is ONLY permitted for YouTube when ALL of the following are satisfied:
