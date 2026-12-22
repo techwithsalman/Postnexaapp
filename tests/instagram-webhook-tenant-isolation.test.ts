@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import {
   getInstagramAutoDmCredentials,
+  parseSafeOAuthJsonResponse,
   verifyInstagramAutoDmIdentity,
   selectVerifiedWebhookAccount,
   type WebhookCandidateAccount,
@@ -383,6 +384,58 @@ async function runTests() {
         dualIdVerify.igUserId === '28899753056351501' &&
         dualIdVerify.igBusinessId === '17841414531982280',
       'verifyInstagramAutoDmIdentity fetches fields=id,user_id,username and returns both IG IDs'
+    );
+
+    const normalizedUsernameVerify = await verifyInstagramAutoDmIdentity({
+      accessToken: 'ig_token_123',
+      expectedPlatformAccountId: '28899753056351501',
+      expectedUsername: '@postnexa.online',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            id: '28899753056351501',
+            user_id: '17841414531982280',
+            username: 'postnexa.online',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch,
+    });
+    check(
+      normalizedUsernameVerify.verified === true,
+      'verifyInstagramAutoDmIdentity normalizes optional leading @ in expectedUsername'
+    );
+  }
+
+  // 13. Safe OAuth JSON parsing (handles HTML <!DOCTYPE ...> without SyntaxError)
+  {
+    const htmlRes = new Response('<!DOCTYPE html><html><body>Error</body></html>', {
+      status: 502,
+      headers: { 'Content-Type': 'text/html' },
+    });
+    const parsedHtml = await parseSafeOAuthJsonResponse(htmlRes);
+    check(
+      !parsedHtml.isJson && !parsedHtml.ok && parsedHtml.data === null && parsedHtml.status === 502,
+      'parseSafeOAuthJsonResponse handles HTML <!DOCTYPE ...> without throwing SyntaxError'
+    );
+
+    const jsonRes = new Response(JSON.stringify({ access_token: 'IGAA_test' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const parsedJson = await parseSafeOAuthJsonResponse<{ access_token: string }>(jsonRes);
+    check(
+      parsedJson.isJson && parsedJson.ok && parsedJson.data?.access_token === 'IGAA_test',
+      'parseSafeOAuthJsonResponse parses valid OAuth JSON cleanly'
+    );
+
+    const callbackSrc = fs.readFileSync(
+      path.join(__dirname, '../app/api/oauth/instagram-auto-dm/callback/route.ts'),
+      'utf8'
+    );
+    check(
+      callbackSrc.includes('parseSafeOAuthJsonResponse') &&
+        callbackSrc.includes('autoDmIgBusinessId'),
+      'IG Auto DM callback uses parseSafeOAuthJsonResponse and persists autoDmIgBusinessId'
     );
   }
 }

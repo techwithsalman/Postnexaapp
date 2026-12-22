@@ -40,6 +40,32 @@ export function buildInstagramMediaFetchRequest(options: {
   };
 }
 
+export interface SafeOAuthJsonResult<T = Record<string, any>> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  isJson: boolean;
+}
+
+/**
+ * Safely parses an OAuth HTTP response as JSON without throwing SyntaxError
+ * if Meta/Instagram returns an HTML error page (e.g. <!DOCTYPE ...>).
+ */
+export async function parseSafeOAuthJsonResponse<T = Record<string, any>>(
+  res: Response
+): Promise<SafeOAuthJsonResult<T>> {
+  const text = await res.text().catch(() => '');
+  if (!text) {
+    return { ok: res.ok, status: res.status, data: null, isJson: false };
+  }
+  try {
+    const parsed = JSON.parse(text) as T;
+    return { ok: res.ok, status: res.status, data: parsed, isJson: true };
+  } catch {
+    return { ok: false, status: res.status, data: null, isJson: false };
+  }
+}
+
 export interface InstagramAutoDmCredentials {
   appId: string;
   appSecret: string;
@@ -117,10 +143,12 @@ export async function verifyInstagramAutoDmIdentity(options: {
     const idMatches =
       (Boolean(igUserId) && igUserId === expectedPlatformAccountId) ||
       (Boolean(igBusinessId) && igBusinessId === expectedPlatformAccountId);
+    const normalizedIgUsername = igUsername.toLowerCase().replace(/^@/, '');
+    const normalizedExpectedUsername = (expectedUsername || '').trim().toLowerCase().replace(/^@/, '');
     const usernameMatches = Boolean(
-      igUsername &&
-        expectedUsername &&
-        igUsername.toLowerCase() === expectedUsername.trim().toLowerCase()
+      normalizedIgUsername &&
+        normalizedExpectedUsername &&
+        normalizedIgUsername === normalizedExpectedUsername
     );
 
     if (!idMatches && !usernameMatches) {

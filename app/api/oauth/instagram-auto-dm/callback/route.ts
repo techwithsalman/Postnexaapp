@@ -3,6 +3,7 @@ import { getEnv } from '@/lib/env';
 import { mergeMetaTokenMetadata } from '@/lib/meta-token-service';
 import {
   getInstagramAutoDmCredentials,
+  parseSafeOAuthJsonResponse,
   verifyInstagramAutoDmIdentity,
 } from '@/lib/instagram-auto-dm-identity';
 import { subscribeInstagramWebhooks } from '@/lib/meta-webhook-subscriptions';
@@ -88,28 +89,48 @@ export async function GET(req: NextRequest) {
 
     const tokenRes = await fetch('https://api.instagram.com/oauth/access_token', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString()
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: body.toString(),
     });
-    
-    const tokenData = await tokenRes.json();
 
-    if (tokenData.error_message || !tokenData.access_token) {
-      console.error('Instagram Token Error:', tokenData);
+    const parsedShort = await parseSafeOAuthJsonResponse<{
+      access_token?: string;
+      error_type?: string;
+      error_message?: string;
+    }>(tokenRes);
+
+    if (!parsedShort.isJson || !parsedShort.data || parsedShort.data.error_message || !parsedShort.data.access_token) {
+      console.error('[Instagram Auto DM Callback] Short token exchange failed:', {
+        status: parsedShort.status,
+        isJson: parsedShort.isJson,
+        errorType: parsedShort.data?.error_type,
+        errorMessage: parsedShort.data?.error_message,
+      });
       return NextResponse.redirect(new URL('/instagram-auto-dm?error=token_exchange_failed', getBaseUrl(req)));
     }
 
-    const shortToken = tokenData.access_token;
+    const shortToken = parsedShort.data.access_token;
 
-    // Exchange long token
+    // Exchange long token (safely fall back to shortToken if HTML/non-JSON or error returned)
     const longTokenUrl = new URL('https://graph.instagram.com/access_token');
     longTokenUrl.searchParams.set('grant_type', 'ig_exchange_token');
     longTokenUrl.searchParams.set('client_secret', appSecret as string);
     longTokenUrl.searchParams.set('access_token', shortToken);
 
-    const longTokenRes = await fetch(longTokenUrl.toString());
-    const longTokenData = await longTokenRes.json();
-    const finalToken = longTokenData.access_token || shortToken;
+    const longTokenRes = await fetch(longTokenUrl.toString(), {
+      headers: { Accept: 'application/json' },
+    });
+    const parsedLong = await parseSafeOAuthJsonResponse<{ access_token?: string }>(longTokenRes);
+    if (!parsedLong.isJson || !parsedLong.ok || !parsedLong.data?.access_token) {
+      console.warn('[Instagram Auto DM Callback] Long-lived token exchange fell back to short token:', {
+        status: parsedLong.status,
+        isJson: parsedLong.isJson,
+      });
+    }
+    const finalToken = parsedLong.data?.access_token || shortToken;
 
     // Securely bind the token to the explicitly requested workspace account
     const existingAccount = await prisma.socialAccount.findFirst({
