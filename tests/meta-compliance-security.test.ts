@@ -249,6 +249,17 @@ function runTests() {
     'wrangler.production.jsonc pins test account IDs while preserving DISABLE_REAL_PUBLISHING=true and ALLOW_META_LIVE_PUBLISH=false'
   );
 
+  const fbRouteForPrivateReply = fs.readFileSync(
+    path.join(root, 'app/api/webhooks/facebook/route.ts'),
+    'utf8'
+  );
+  check(
+    fbRouteForPrivateReply.includes('/${pageId}/messages') &&
+      fbRouteForPrivateReply.includes('comment_id: commentId') &&
+      !fbRouteForPrivateReply.includes('/private_replies'),
+    'Facebook webhook sends private replies via /{pageId}/messages with recipient.comment_id instead of deprecated /private_replies'
+  );
+
   console.log(`\nAll ${passed} Meta compliance & security tests passed.`);
 }
 

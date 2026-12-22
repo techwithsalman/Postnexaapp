@@ -164,7 +164,7 @@ async function processCommentWebhook(pageId: string, value: any) {
       // Send the DM
       try {
         const accessToken = decryptToken(account.token.accessToken);
-        await sendFacebookPrivateReply(commentId, rule, accessToken);
+        await sendFacebookPrivateReply(account.platformAccountId, commentId, rule, accessToken);
         
         await prisma.facebookAutoDmExecution.update({
           where: { id: execution.id },
@@ -184,11 +184,17 @@ async function processCommentWebhook(pageId: string, value: any) {
   }
 }
 
-async function sendFacebookPrivateReply(commentId: string, rule: any, accessToken: string) {
-  const url = buildMetaGraphUrl(`/${commentId}/private_replies`);
-  
+async function sendFacebookPrivateReply(
+  pageId: string,
+  commentId: string,
+  rule: any,
+  accessToken: string
+) {
+  const url = buildMetaGraphUrl(`/${pageId}/messages`);
+
   const payload = {
-    message: rule.message
+    recipient: { comment_id: commentId },
+    message: { text: rule.message },
   };
 
   const response = await fetch(url, {
