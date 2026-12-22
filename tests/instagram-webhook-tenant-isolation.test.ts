@@ -299,6 +299,92 @@ async function runTests() {
       'IG Login accessToken fallback routes to graph.instagram.com instead of graph.facebook.com'
     );
   }
+
+  // 12. Dual IG ID mapping (App-Scoped ID 28899753056351501 <-> IG Business ID 17841414531982280)
+  {
+    const scopedCandidates = [
+      {
+        id: 'acc_postnexa',
+        workspaceId: 'ws_1',
+        platformAccountId: '28899753056351501',
+        token: {
+          autoDmAccessToken: 'enc_tok',
+          scope: JSON.stringify({
+            provider: 'META',
+            tokenType: 'INSTAGRAM_USER_TOKEN',
+            autoDmIgUserId: '28899753056351501',
+            autoDmIgBusinessId: '17841414531982280',
+          }),
+        },
+      },
+      {
+        id: 'acc_other_ws',
+        workspaceId: 'ws_2',
+        platformAccountId: '99999999999999999',
+        token: {
+          autoDmAccessToken: 'enc_tok_2',
+          scope: JSON.stringify({
+            provider: 'META',
+            tokenType: 'INSTAGRAM_USER_TOKEN',
+            autoDmIgUserId: '99999999999999999',
+            autoDmIgBusinessId: '17841999999999999',
+          }),
+        },
+      },
+    ];
+
+    const byBusinessId = selectVerifiedWebhookAccount('17841414531982280', scopedCandidates);
+    check(
+      byBusinessId.reason === 'MATCHED' && byBusinessId.account?.id === 'acc_postnexa',
+      'Exact autoDmIgBusinessId (17841414531982280) resolves the correct workspace account'
+    );
+
+    const duplicateBusinessId = selectVerifiedWebhookAccount('17841414531982280', [
+      ...scopedCandidates,
+      {
+        id: 'acc_dup_ws3',
+        workspaceId: 'ws_3',
+        platformAccountId: '88888888888888888',
+        token: {
+          autoDmAccessToken: 'enc_tok_3',
+          scope: JSON.stringify({
+            provider: 'META',
+            tokenType: 'INSTAGRAM_USER_TOKEN',
+            autoDmIgBusinessId: '17841414531982280',
+          }),
+        },
+      },
+    ]);
+    check(
+      duplicateBusinessId.reason === 'AMBIGUOUS_MULTI_WORKSPACE' && duplicateBusinessId.account === null,
+      'Duplicate autoDmIgBusinessId across workspaces fails closed'
+    );
+
+    let capturedMeUrl = '';
+    const dualIdVerify = await verifyInstagramAutoDmIdentity({
+      accessToken: 'ig_token_123',
+      expectedPlatformAccountId: '28899753056351501',
+      expectedUsername: 'postnexa.online',
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        capturedMeUrl = String(input);
+        return new Response(
+          JSON.stringify({
+            id: '28899753056351501',
+            user_id: '17841414531982280',
+            username: 'postnexa.online',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+    check(
+      capturedMeUrl.includes('fields=id,user_id,username') &&
+        dualIdVerify.verified === true &&
+        dualIdVerify.igUserId === '28899753056351501' &&
+        dualIdVerify.igBusinessId === '17841414531982280',
+      'verifyInstagramAutoDmIdentity fetches fields=id,user_id,username and returns both IG IDs'
+    );
+  }
 }
 
 runTests().catch((err) => {

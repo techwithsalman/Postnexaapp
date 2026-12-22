@@ -19,6 +19,7 @@ export interface MetaTokenMetadata {
   loginConfigId?: string;
   metaUserId?: string;
   autoDmIgUserId?: string;
+  autoDmIgBusinessId?: string;
 }
 
 export function isRealApiMode() {

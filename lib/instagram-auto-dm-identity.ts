@@ -61,6 +61,7 @@ export type FetchLike = typeof fetch;
 export interface AutoDmIdentityVerificationResult {
   verified: boolean;
   igUserId?: string;
+  igBusinessId?: string;
   igUsername?: string;
   errorCode?: 'IDENTITY_FETCH_FAILED' | 'IDENTITY_MISMATCH';
 }
@@ -87,7 +88,7 @@ export async function verifyInstagramAutoDmIdentity(options: {
   }
 
   try {
-    const res = await fetchImpl('https://graph.instagram.com/v21.0/me?fields=id,username', {
+    const res = await fetchImpl('https://graph.instagram.com/v21.0/me?fields=id,user_id,username', {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -99,15 +100,23 @@ export async function verifyInstagramAutoDmIdentity(options: {
       return { verified: false, errorCode: 'IDENTITY_FETCH_FAILED' };
     }
 
-    const data: { id?: string | number; username?: string } = await res.json().catch(() => ({}));
+    const data: {
+      id?: string | number;
+      user_id?: string | number;
+      username?: string;
+    } = await res.json().catch(() => ({}));
     const igUserId = data.id !== undefined && data.id !== null ? String(data.id).trim() : '';
+    const igBusinessId =
+      data.user_id !== undefined && data.user_id !== null ? String(data.user_id).trim() : '';
     const igUsername = typeof data.username === 'string' ? data.username.trim() : '';
 
-    if (!igUserId) {
+    if (!igUserId && !igBusinessId) {
       return { verified: false, errorCode: 'IDENTITY_FETCH_FAILED' };
     }
 
-    const idMatches = igUserId === expectedPlatformAccountId;
+    const idMatches =
+      (Boolean(igUserId) && igUserId === expectedPlatformAccountId) ||
+      (Boolean(igBusinessId) && igBusinessId === expectedPlatformAccountId);
     const usernameMatches = Boolean(
       igUsername &&
         expectedUsername &&
@@ -120,7 +129,8 @@ export async function verifyInstagramAutoDmIdentity(options: {
 
     return {
       verified: true,
-      igUserId,
+      igUserId: igUserId || igBusinessId,
+      igBusinessId: igBusinessId || undefined,
       igUsername: igUsername || undefined,
     };
   } catch {
@@ -161,7 +171,10 @@ export function selectVerifiedWebhookAccount<T extends WebhookCandidateAccount>(
     if (!acc.token?.autoDmAccessToken) return false;
     if (acc.platformAccountId === igAccountId) return true;
     const meta = parseMetaTokenMetadata(acc.token.scope);
-    return meta?.autoDmIgUserId === igAccountId;
+    return (
+      meta?.autoDmIgUserId === igAccountId ||
+      meta?.autoDmIgBusinessId === igAccountId
+    );
   });
 
   if (matches.length === 0) {

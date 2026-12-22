@@ -138,6 +138,7 @@ export async function GET(req: NextRequest) {
 
       const updatedScope = mergeMetaTokenMetadata(existingAccount.token.scope, {
         autoDmIgUserId: identity.igUserId,
+        ...(identity.igBusinessId ? { autoDmIgBusinessId: identity.igBusinessId } : {}),
       });
 
       await prisma.oAuthToken.update({
