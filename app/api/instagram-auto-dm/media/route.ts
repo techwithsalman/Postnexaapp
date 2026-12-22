@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import prisma from '@/lib/prisma';
-import { decryptToken } from '@/lib/crypto';
-import { buildMetaGraphUrl } from '@/lib/meta-token-service';
+import { buildInstagramMediaFetchRequest } from '@/lib/instagram-auto-dm-identity';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
@@ -27,26 +28,21 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid or disconnected account' }, { status: 400 });
     }
 
-    let url = '';
-    
-    if (account.token.autoDmAccessToken) {
-      // Use Instagram Login Token
-      const token = decryptToken(account.token.autoDmAccessToken);
-      url = `https://graph.instagram.com/v21.0/me/media?fields=id,caption,media_type,media_url,thumbnail_url,timestamp&limit=24&access_token=${encodeURIComponent(token)}`;
-    } else if (account.token.accessToken) {
-      // Fallback to Publishing Token
-      const token = decryptToken(account.token.accessToken);
-      const igUserId = account.platformAccountId;
-      url = buildMetaGraphUrl(`/${igUserId}/media?fields=id,media_type,media_url,thumbnail_url,caption,timestamp&limit=24&access_token=${encodeURIComponent(token)}`);
-    } else {
-      return NextResponse.json({ error: 'No valid token found' }, { status: 400 });
+    const target = buildInstagramMediaFetchRequest({
+      encryptedAutoDmToken: account.token.autoDmAccessToken,
+      encryptedAccessToken: account.token.accessToken,
+      platformAccountId: account.platformAccountId,
+    });
+
+    if ('error' in target) {
+      return NextResponse.json({ error: target.error }, { status: target.status });
     }
 
-    const res = await fetch(url);
-    const data = await res.json();
+    const res = await fetch(target.url, { headers: target.headers });
+    const data = await res.json().catch(() => ({}));
 
     if (!res.ok) {
-      return NextResponse.json({ 
+      return NextResponse.json({
         error: data?.error?.message || 'Failed to fetch media from Meta API',
         code: data?.error?.code
       }, { status: res.status });

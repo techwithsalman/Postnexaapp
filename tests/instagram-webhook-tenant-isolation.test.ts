@@ -13,6 +13,8 @@ import {
   mergeMetaTokenMetadata,
   parseMetaTokenMetadata,
 } from '../lib/meta-token-service';
+import { encryptToken, decryptToken } from '../lib/crypto';
+import { buildInstagramMediaFetchRequest } from '../lib/instagram-auto-dm-identity';
 
 async function runTests() {
   let passed = 0;
@@ -253,7 +255,50 @@ async function runTests() {
     }
   }
 
-  console.log(`\nAll ${passed} Instagram webhook tenant-isolation tests passed.`);
+  // 11. Token encryption/decryption & Instagram Auto DM media request builder
+  {
+    const sampleToken = 'IGAA_test_sample_token_123456';
+    const encrypted = encryptToken(sampleToken);
+    check(encrypted !== sampleToken && encrypted.includes(':'), 'encryptToken produces iv:ciphertext');
+    check(decryptToken(encrypted) === sampleToken, 'decryptToken roundtrips encrypted IG token');
+
+    const reqAutoDm = buildInstagramMediaFetchRequest({
+      encryptedAutoDmToken: encrypted,
+      encryptedAccessToken: null,
+      platformAccountId: '28899753056351501',
+    });
+    check(
+      !('error' in reqAutoDm) &&
+        reqAutoDm.url.startsWith('https://graph.instagram.com/v21.0/me/media') &&
+        reqAutoDm.headers.Authorization === `Bearer ${sampleToken}` &&
+        !reqAutoDm.url.includes('access_token='),
+      'IG Auto DM media uses graph.instagram.com/v21.0/me/media with Authorization Bearer header'
+    );
+
+    const encFbToken = encryptToken('EAA_fb_page_token_123');
+    const reqFbFallback = buildInstagramMediaFetchRequest({
+      encryptedAutoDmToken: null,
+      encryptedAccessToken: encFbToken,
+      platformAccountId: '17841400000000000',
+    });
+    check(
+      !('error' in reqFbFallback) &&
+        reqFbFallback.url.startsWith('https://graph.facebook.com/') &&
+        reqFbFallback.headers.Authorization === 'Bearer EAA_fb_page_token_123',
+      'FB-linked IG accessToken fallback routes to graph.facebook.com with Authorization Bearer'
+    );
+
+    const reqIgFallback = buildInstagramMediaFetchRequest({
+      encryptedAutoDmToken: null,
+      encryptedAccessToken: encrypted,
+      platformAccountId: '28899753056351501',
+    });
+    check(
+      !('error' in reqIgFallback) &&
+        reqIgFallback.url.startsWith('https://graph.instagram.com/v21.0/me/media'),
+      'IG Login accessToken fallback routes to graph.instagram.com instead of graph.facebook.com'
+    );
+  }
 }
 
 runTests().catch((err) => {

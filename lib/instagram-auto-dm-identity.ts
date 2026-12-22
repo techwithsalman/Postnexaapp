@@ -1,5 +1,44 @@
 import { getEnv } from './env';
-import { parseMetaTokenMetadata } from './meta-token-service';
+import { decryptToken } from './crypto';
+import { buildMetaGraphUrl, parseMetaTokenMetadata } from './meta-token-service';
+
+export function buildInstagramMediaFetchRequest(options: {
+  encryptedAutoDmToken?: string | null;
+  encryptedAccessToken?: string | null;
+  platformAccountId: string;
+}): { url: string; headers: Record<string, string> } | { error: string; status: number } {
+  const { encryptedAutoDmToken, encryptedAccessToken, platformAccountId } = options;
+
+  const rawEncrypted = encryptedAutoDmToken || encryptedAccessToken;
+  if (!rawEncrypted) {
+    return { error: 'No valid token found', status: 400 };
+  }
+
+  const token = decryptToken(rawEncrypted).trim();
+  if (!token || /^[0-9a-f]{32}:[0-9a-f]+$/i.test(token)) {
+    return { error: 'Failed to decrypt Instagram access token', status: 500 };
+  }
+
+  if (encryptedAutoDmToken || !token.startsWith('EAA')) {
+    return {
+      url: 'https://graph.instagram.com/v21.0/me/media?fields=id,caption,media_type,media_url,thumbnail_url,timestamp&limit=24',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+    };
+  }
+
+  return {
+    url: buildMetaGraphUrl(
+      `/${platformAccountId}/media?fields=id,media_type,media_url,thumbnail_url,caption,timestamp&limit=24`
+    ),
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+    },
+  };
+}
 
 export interface InstagramAutoDmCredentials {
   appId: string;
